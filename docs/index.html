@@ -1,0 +1,996 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GASM Web Emulator</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131822;
+      --panel-alt: #181f2c;
+      --border: #273145;
+      --text: #e6ecf5;
+      --muted: #8a99b3;
+      --accent: #38bdf8;
+      --accent-2: #22c55e;
+      --danger: #f43f5e;
+      --warn: #f59e0b;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 10px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      justify-content: space-between;
+    }
+
+    .brand {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 1.05rem;
+      letter-spacing: 0.04em;
+      font-family: var(--mono);
+      color: var(--accent);
+    }
+    .brand span {
+      font-size: 0.78rem;
+      color: var(--muted);
+    }
+
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    select, button, label.btn {
+      font-family: var(--sans);
+      font-size: 0.82rem;
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 11px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    select:hover, button:hover, label.btn:hover {
+      border-color: var(--accent);
+    }
+    button.primary {
+      background: #0ea5e9;
+      border-color: #0ea5e9;
+      color: #04121d;
+      font-weight: 600;
+    }
+    button.primary:hover { background: #38bdf8; }
+    button.success {
+      background: #16a34a;
+      border-color: #16a34a;
+      color: #04160b;
+      font-weight: 600;
+    }
+    button.danger { border-color: #7f1d1d; color: #fda4af; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    label.btn input { display: none; }
+
+    main {
+      flex: 1;
+      padding: 16px;
+      display: grid;
+      grid-template-columns: minmax(340px, 668px) minmax(320px, 1fr);
+      gap: 16px;
+      max-width: 1480px;
+      width: 100%;
+      margin: 0 auto;
+    }
+
+    @media (max-width: 980px) {
+      main { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-header {
+      padding: 8px 12px;
+      background: var(--panel-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .card-header strong { color: var(--text); font-weight: 600; }
+
+    .screen-wrap {
+      background: #000;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      padding: 10px;
+      outline: none;
+    }
+    .screen-wrap:focus {
+      box-shadow: inset 0 0 0 2px var(--accent);
+    }
+    canvas#screen {
+      width: 100%;
+      max-width: 640px;
+      aspect-ratio: 4 / 3;
+      image-rendering: pixelated;
+      image-rendering: crisp-edges;
+      background: #000;
+      display: block;
+    }
+
+    .status-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding: 8px 12px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      color: var(--muted);
+      border-top: 1px solid var(--border);
+      background: #0f141d;
+    }
+    .status-strip b { color: var(--text); font-weight: 600; }
+    .status-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      margin-right: 6px;
+    }
+    .status-dot.run { background: var(--accent-2); }
+    .status-dot.err { background: var(--danger); }
+    .status-dot.pause { background: var(--warn); }
+
+    .controls-bar {
+      padding: 8px 12px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .touch-pad {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .touch-pad button {
+      font-family: var(--mono);
+      font-size: 0.72rem;
+      padding: 4px 8px;
+      user-select: none;
+    }
+    .touch-pad button.active {
+      background: var(--accent);
+      color: #04121d;
+      border-color: var(--accent);
+    }
+
+    .stack-col {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    pre#console {
+      margin: 0;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      line-height: 1.45;
+      color: #cbd5e1;
+      background: #090c12;
+      height: 135px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    .tabs {
+      display: flex;
+      gap: 4px;
+    }
+    .tabs button {
+      padding: 4px 10px;
+      font-size: 0.76rem;
+      border-radius: 5px;
+    }
+    .tabs button.active {
+      background: #1e293b;
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    textarea#editor {
+      width: 100%;
+      flex: 1;
+      min-height: 410px;
+      resize: vertical;
+      background: #090c12;
+      color: #e2e8f0;
+      border: none;
+      padding: 12px;
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      line-height: 1.45;
+      tab-size: 4;
+      outline: none;
+    }
+
+    #errorBar {
+      display: none;
+      padding: 8px 12px;
+      background: #3b0f1b;
+      color: #fecdd3;
+      border-top: 1px solid #881337;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+    }
+
+    #inspector {
+      display: none;
+      padding: 12px;
+      background: #090c12;
+      min-height: 410px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 0.76rem;
+    }
+    .mem-stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+    .stat-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+    }
+    .stat-box .lbl { color: var(--muted); font-size: 0.68rem; }
+    .stat-box .val { color: var(--text); font-size: 0.86rem; margin-top: 2px; }
+
+    .reg-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+      margin-bottom: 14px;
+    }
+    .reg-cell {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 4px 6px;
+      display: flex;
+      justify-content: space-between;
+      gap: 4px;
+      font-size: 0.71rem;
+    }
+    .reg-cell .rn { color: var(--muted); }
+    .reg-cell .rv { color: #7dd3fc; overflow: hidden; text-overflow: ellipsis; }
+
+    .pal-title { color: var(--muted); margin-bottom: 6px; font-size: 0.72rem; }
+    canvas#palPreview {
+      width: 100%;
+      height: 64px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      image-rendering: pixelated;
+    }
+
+    #opRef {
+      display: none;
+      padding: 12px;
+      background: #090c12;
+      min-height: 410px;
+      max-height: 520px;
+      overflow-y: auto;
+      font-family: var(--mono);
+      font-size: 0.73rem;
+      line-height: 1.5;
+    }
+    .ref-group { margin-bottom: 12px; }
+    .ref-group h3 {
+      margin: 0 0 4px;
+      font-size: 0.72rem;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .ref-group code {
+      color: #fde68a;
+      background: #131822;
+      padding: 1px 4px;
+      border-radius: 3px;
+    }
+    .ref-note { color: var(--muted); font-size: 0.71rem; margin: 2px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>GASM_LANG // WEB VM</h1>
+      <span>68-opcode stack VM &bull; 16 MB flat memory &bull; 320&times;240 256-color</span>
+    </div>
+    <div class="toolbar">
+      <select id="demoSelect" title="Select demo"></select>
+      <button id="btnNew" title="Start a new scratch .gasm program">+ New</button>
+      <button id="btnRun" class="primary">Run</button>
+      <button id="btnPause">Pause</button>
+      <button id="btnStep">Step</button>
+      <button id="btnReset" class="danger">Reset</button>
+      <select id="paletteSelect" title="Palette mode">
+        <option value="auto">Palette: Auto (MMIO)</option>
+        <option value="grayscale">Palette: Grayscale</option>
+        <option value="rgb332">Palette: RGB332</option>
+        <option value="green">Palette: CRT Green</option>
+        <option value="amber">Palette: Amber</option>
+        <option value="synth">Palette: Synthwave</option>
+      </select>
+      <label class="btn" title="Load local .gasm file">
+        Load .gasm
+        <input id="fileInput" type="file" accept=".gasm,.asm,.txt" />
+      </label>
+      <button id="btnSave" title="Download editor code as .gasm">Save .gasm</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="stack-col">
+      <section class="card">
+        <div class="card-header">
+          <strong id="demoTitle">Display (320&times;240)</strong>
+          <span>Click canvas for keyboard focus</span>
+        </div>
+        <div class="screen-wrap" id="screenWrap" tabindex="0">
+          <canvas id="screen" width="320" height="240"></canvas>
+        </div>
+        <div class="status-strip">
+          <span><span class="status-dot" id="stateDot"></span><b id="stateText">READY</b></span>
+          <span>FPS: <b id="fpsText">0</b></span>
+          <span>Frames: <b id="framesText">0</b></span>
+          <span>IP: <b id="ipText">0x000000</b></span>
+          <span>SP: <b id="spText">0xC00000</b></span>
+          <span>Heap: <b id="heapText">0 B</b></span>
+        </div>
+        <div class="controls-bar">
+          <span id="controlsHint">WASD/Arrows: move | SPACE: fire | ESC: quit</span>
+          <div class="touch-pad">
+            <button data-vk="87">W</button>
+            <button data-vk="65">A</button>
+            <button data-vk="83">S</button>
+            <button data-vk="68">D</button>
+            <button data-vk="32">FIRE</button>
+            <button data-vk="82">R</button>
+            <button data-vk="27">ESC</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <strong>Console Output</strong>
+          <button id="btnClearConsole" style="padding:2px 8px;font-size:0.72rem;">Clear</button>
+        </div>
+        <pre id="console"></pre>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-header">
+        <div class="tabs">
+          <button id="tabEditor" class="active">Source Editor</button>
+          <button id="tabInspector">VM Inspector</button>
+          <button id="tabOpRef">Opcodes</button>
+        </div>
+        <button id="btnAsmRun" class="success" style="padding:4px 10px;font-size:0.74rem;" title="Assemble and run editor code (Ctrl+Enter)">Assemble &amp; Run</button>
+      </div>
+      <textarea id="editor" spellcheck="false"></textarea>
+      <div id="inspector">
+        <div class="mem-stats">
+          <div class="stat-box"><div class="lbl">IP</div><div class="val" id="iIp">0</div></div>
+          <div class="stat-box"><div class="lbl">SP</div><div class="val" id="iSp">0</div></div>
+          <div class="stat-box"><div class="lbl">BP</div><div class="val" id="iBp">0</div></div>
+          <div class="stat-box"><div class="lbl">Code Bytes</div><div class="val" id="iCode">0</div></div>
+          <div class="stat-box"><div class="lbl">String Bytes</div><div class="val" id="iStr">0</div></div>
+          <div class="stat-box"><div class="lbl">Heap Used</div><div class="val" id="iHeap">0</div></div>
+          <div class="stat-box"><div class="lbl">Instructions</div><div class="val" id="iInstr">0</div></div>
+          <div class="stat-box"><div class="lbl">Labels / Globals</div><div class="val" id="iSym">0 / 0</div></div>
+        </div>
+        <div class="pal-title">Registers (R0&ndash;R31)</div>
+        <div class="reg-grid" id="regGrid"></div>
+        <div class="pal-title">Active 256-Color Palette (16&times;16, synced from 0xF00100)</div>
+        <canvas id="palPreview" width="16" height="16"></canvas>
+      </div>
+      <div id="opRef">
+        <div class="ref-group">
+          <h3>Memory Map (16 MB)</h3>
+          <div class="ref-note"><code>CODE</code> 0x000000 (0) &bull; <code>DATA</code> 0x100000 (1048576) &bull; <code>HEAP</code> 0x200000 (2097152)</div>
+          <div class="ref-note"><code>STACK</code> 0xC00000 (12582912, grows UP) &bull; <code>BACK_BUFFER</code> 0xE12C00 (14756864)</div>
+          <div class="ref-note"><code>INPUT_START</code> 0xF00000 (15728640) &bull; <code>PALETTE_START</code> 0xF00100 (15728896, 256&times;4 B RGB)</div>
+        </div>
+        <div class="ref-group">
+          <h3>Stack &amp; Registers</h3>
+          <div class="ref-note"><code>PUSH val</code> <code>POP</code> <code>DUP</code> <code>DUP2</code> <code>SWAP</code> <code>GETSP</code> <code>GETBP</code></div>
+          <div class="ref-note"><code>STORE r</code> <code>LOAD r</code> (<code>r</code> = 0&ndash;31 or A&ndash;Z)</div>
+        </div>
+        <div class="ref-group">
+          <h3>Arithmetic, Bitwise &amp; Fixed-Point (Q16.16)</h3>
+          <div class="ref-note"><code>ADD</code> <code>SUB</code> <code>MUL</code> <code>DIV</code> <code>MOD</code> <code>CMP</code> <code>RAND</code> (push lo, hi)</div>
+          <div class="ref-note"><code>AND</code> <code>OR</code> <code>XOR</code> <code>NOT</code> <code>SHL</code> <code>SHR</code> <code>MUL_FIXED</code> <code>DIV_FIXED</code></div>
+        </div>
+        <div class="ref-group">
+          <h3>Control Flow &amp; Functions</h3>
+          <div class="ref-note"><code>LABEL name</code> <code>FUNC name</code> <code>JMP L</code> <code>CALL L</code> <code>RET</code> <code>HALT</code></div>
+          <div class="ref-note"><code>JE L</code> <code>JNE L</code> <code>JL L</code> <code>JG L</code> <code>JLE L</code> <code>JGE L</code> (pop 2 values, compare!)</div>
+          <div class="ref-note"><code>global_foo N</code> (N&times;4 B global, access with <code>[global_foo]</code>) &bull; <code>INCLUDE file</code></div>
+        </div>
+        <div class="ref-group">
+          <h3>Memory &amp; Heap</h3>
+          <div class="ref-note"><code>PEEK</code> <code>POKE</code> (32-bit) &bull; <code>PEEK8</code> <code>POKE8</code> (8-bit) &bull; <code>PEEKL off</code> <code>POKEL off</code> (BP+off)</div>
+          <div class="ref-note"><code>MALLOC</code> <code>FREE</code> <code>MEMCPY</code> (src, dst, n) <code>MEMSET</code> (dst, val, n)</div>
+        </div>
+        <div class="ref-group">
+          <h3>Graphics, Input, Timing &amp; I/O</h3>
+          <div class="ref-note"><code>CLS</code> <code>SHOW</code> <code>GETBB</code> <code>TICKS</code> <code>SLEEP</code> (pop ms) <code>KEY</code> (pop VK)</div>
+          <div class="ref-note"><code>DRAW</code> (push X, Y, color) &bull; <code>FILLRECT</code> (push Y, X, W, H, color)</div>
+          <div class="ref-note"><code>BLIT</code> (push Y, X, W, H, srcAddr) &bull; <code>PRINT</code> <code>PRINT_C</code> <code>PRINT_STR</code> (%d/%c/%s) <code>READ_INT</code></div>
+          <div class="ref-note"><code>FOPEN</code> (path, mode) <code>FCLOSE</code> <code>FREAD</code> <code>FWRITE</code> <code>FSEEK</code> <code>FTELL</code> <code>FSIZE</code> <code>FEOF</code></div>
+        </div>
+        <div class="ref-note">Tip: press <code>Ctrl+Enter</code> in the editor anytime to assemble &amp; run. Your scratch edits auto-save in your browser!</div>
+      </div>
+      <div id="errorBar"></div>
+    </section>
+  </main>
+
+  <script src="demos_bundle.js"></script>
+  <script src="gasm_engine.js"></script>
+  <script>
+    (function () {
+      "use strict";
+
+      const { assemble, GasmVM, SCREEN_W, SCREEN_H } = window.GasmEngine;
+      const DEMOS = window.GASM_DEMOS || [];
+      const ASSETS = window.GASM_ASSETS || {};
+
+      const canvas = document.getElementById("screen");
+      const ctx = canvas.getContext("2d", { alpha: false });
+      const imgData = ctx.createImageData(SCREEN_W, SCREEN_H);
+      const screenWrap = document.getElementById("screenWrap");
+
+      const palCanvas = document.getElementById("palPreview");
+      const palCtx = palCanvas.getContext("2d");
+      const palImg = palCtx.createImageData(16, 16);
+
+      const demoSelect = document.getElementById("demoSelect");
+      const paletteSelect = document.getElementById("paletteSelect");
+      const editor = document.getElementById("editor");
+      const consoleEl = document.getElementById("console");
+      const errorBar = document.getElementById("errorBar");
+      const demoTitle = document.getElementById("demoTitle");
+      const controlsHint = document.getElementById("controlsHint");
+
+      const stateDot = document.getElementById("stateDot");
+      const stateText = document.getElementById("stateText");
+      const fpsText = document.getElementById("fpsText");
+      const framesText = document.getElementById("framesText");
+      const ipText = document.getElementById("ipText");
+      const spText = document.getElementById("spText");
+      const heapText = document.getElementById("heapText");
+
+      const regGrid = document.getElementById("regGrid");
+      const regEls = [];
+      for (let i = 0; i < 32; i++) {
+        const cell = document.createElement("div");
+        cell.className = "reg-cell";
+        const rn = document.createElement("span");
+        rn.className = "rn";
+        rn.textContent = `R${i}`;
+        const rv = document.createElement("span");
+        rv.className = "rv";
+        rv.textContent = "0";
+        cell.append(rn, rv);
+        regGrid.appendChild(cell);
+        regEls.push(rv);
+      }
+
+      let paused = false;
+      let rafId = null;
+      let lastProgram = null;
+      let lastFpsSample = performance.now();
+      let fpsFrames = 0;
+      let measuredFps = 0;
+      let consoleBuf = "";
+
+      function appendConsole(text) {
+        consoleBuf += text;
+        if (consoleBuf.length > 12000) {
+          consoleBuf = consoleBuf.slice(consoleBuf.length - 8000);
+        }
+        consoleEl.textContent = consoleBuf;
+        consoleEl.scrollTop = consoleEl.scrollHeight;
+      }
+
+      const vm = new GasmVM({
+        onOutput: appendConsole,
+        onError: appendConsole,
+      });
+      vm.loadAssetsFromBase64(ASSETS);
+
+      function showError(msg) {
+        if (!msg) {
+          errorBar.style.display = "none";
+          errorBar.textContent = "";
+        } else {
+          errorBar.style.display = "block";
+          errorBar.textContent = msg;
+        }
+      }
+
+      function hex6(n) {
+        return "0x" + (n >>> 0).toString(16).toUpperCase().padStart(6, "0");
+      }
+
+      function setStateBadge(kind, label) {
+        stateDot.className = "status-dot " + kind;
+        stateText.textContent = label;
+      }
+
+      function renderPaletteStrip() {
+        vm.syncPalette();
+        const d = palImg.data;
+        for (let i = 0; i < 256; i++) {
+          const rgb = vm.palette[i];
+          const p = i * 4;
+          d[p] = (rgb >> 16) & 0xFF;
+          d[p + 1] = (rgb >> 8) & 0xFF;
+          d[p + 2] = rgb & 0xFF;
+          d[p + 3] = 255;
+        }
+        palCtx.putImageData(palImg, 0, 0);
+      }
+
+      function drawScreen() {
+        vm.renderToImageData(imgData);
+        ctx.putImageData(imgData, 0, 0);
+      }
+
+      function updateUIStats() {
+        fpsText.textContent = measuredFps.toFixed(0);
+        framesText.textContent = String(vm.frameCounter);
+        ipText.textContent = hex6(vm.ip);
+        spText.textContent = hex6(vm.sp);
+        heapText.textContent = `${vm.getHeapUsedBytes()} B`;
+
+        if (document.getElementById("inspector").style.display === "block") {
+          document.getElementById("iIp").textContent = hex6(vm.ip);
+          document.getElementById("iSp").textContent = hex6(vm.sp);
+          document.getElementById("iBp").textContent = hex6(vm.bp);
+          document.getElementById("iCode").textContent = lastProgram ? `${lastProgram.codeSize} B` : "0 B";
+          document.getElementById("iStr").textContent = lastProgram ? `${lastProgram.stringBytes} B` : "0 B";
+          document.getElementById("iHeap").textContent = `${vm.getHeapUsedBytes()} B`;
+          document.getElementById("iInstr").textContent = vm.totalInstructions.toLocaleString();
+          document.getElementById("iSym").textContent = lastProgram
+            ? `${lastProgram.labelCount} / ${lastProgram.globalCount}`
+            : "0 / 0";
+          for (let i = 0; i < 32; i++) {
+            regEls[i].textContent = String(vm.reg[i]);
+          }
+          renderPaletteStrip();
+        }
+      }
+
+      function stopLoop() {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      }
+
+      function tick() {
+        rafId = null;
+        if (!vm.running || paused) {
+          updateUIStats();
+          return;
+        }
+
+        const frameBudgetStart = performance.now();
+        try {
+          // Run up to a frame's worth of instructions or until SHOW/SLEEP/HALT
+          while (vm.running) {
+            const sig = vm.runSlice(15000);
+            if (sig === "show") {
+              drawScreen();
+              fpsFrames++;
+              break;
+            }
+            if (sig === "sleep") {
+              break;
+            }
+            if (sig === "halt") {
+              drawScreen();
+              break;
+            }
+            if (performance.now() - frameBudgetStart > 14) {
+              break;
+            }
+          }
+        } catch (e) {
+          showError(e.message || String(e));
+          setStateBadge("err", "PANIC");
+          updateUIStats();
+          return;
+        }
+
+        const now = performance.now();
+        if (now - lastFpsSample >= 500) {
+          measuredFps = (fpsFrames * 1000) / (now - lastFpsSample);
+          fpsFrames = 0;
+          lastFpsSample = now;
+        }
+
+        if (!vm.running) {
+          setStateBadge(vm.error ? "err" : "", vm.error ? "PANIC" : "HALTED");
+        }
+        updateUIStats();
+
+        if (vm.running && !paused) {
+          rafId = requestAnimationFrame(tick);
+        }
+      }
+
+      const DRAFT_KEY = "gasm_web_scratch_v1";
+      const STARTER_CODE = `; --- GASM Starter Template ---
+; Edit this directly and press Assemble & Run (or Ctrl+Enter)!
+
+; Set color palette slots at PALETTE_START (0xF00100 = 15728896)
+PUSH 15728896         ; slot 0: dark navy bg (#0B1020)
+PUSH 725024
+POKE
+PUSH 15728900         ; slot 1: bright cyan (#38BDF8)
+PUSH 3718648
+POKE
+PUSH 15728904         ; slot 2: coral pink (#F43F5E)
+PUSH 16007006
+POKE
+
+PUSH "Hello from GASM Web VM!\\n"
+PRINT_STR
+
+PUSH 20               ; x
+STORE 0
+PUSH 100              ; y
+STORE 1
+PUSH 3                ; dx
+STORE 2
+
+LABEL loop
+CLS
+; Draw moving square (FILLRECT expects: Y, X, W, H, Color)
+LOAD 1
+LOAD 0
+PUSH 28
+PUSH 28
+PUSH 1
+FILLRECT
+; Draw inner accent box
+LOAD 1
+PUSH 8
+ADD
+LOAD 0
+PUSH 8
+ADD
+PUSH 12
+PUSH 12
+PUSH 2
+FILLRECT
+SHOW
+
+; Move & bounce off edges
+LOAD 0
+LOAD 2
+ADD
+STORE 0
+LOAD 0
+PUSH 290
+JLE chk_left
+PUSH 0
+LOAD 2
+SUB
+STORE 2
+LABEL chk_left
+LOAD 0
+PUSH 2
+JGE wait
+PUSH 0
+LOAD 2
+SUB
+STORE 2
+LABEL wait
+PUSH 16
+SLEEP
+JMP loop
+`;
+
+      let editorDirty = false;
+
+      function assembleAndRun(autoFocus) {
+        stopLoop();
+        showError("");
+        consoleBuf = "";
+        consoleEl.textContent = "";
+        paused = false;
+        editorDirty = false;
+        fpsFrames = 0;
+        measuredFps = 0;
+        lastFpsSample = performance.now();
+
+        try {
+          const prog = assemble(editor.value);
+          lastProgram = prog;
+          vm.paletteMode = paletteSelect.value;
+          vm.loadAssetsFromBase64(ASSETS);
+          vm.loadProgram(prog);
+          drawScreen();
+          appendConsole(`[ASM] OK — ${prog.codeSize} B code, ${prog.stringBytes} B strings, ${prog.labelCount} labels\n`);
+          setStateBadge("run", "RUNNING");
+          if (autoFocus) screenWrap.focus();
+          rafId = requestAnimationFrame(tick);
+        } catch (e) {
+          showError(e.message || String(e));
+          setStateBadge("err", "ASM ERROR");
+        }
+        updateUIStats();
+      }
+
+      // Populate demo dropdown (+ optional Scratch entry)
+      for (const d of DEMOS) {
+        const opt = document.createElement("option");
+        opt.value = d.id;
+        opt.textContent = d.title;
+        demoSelect.appendChild(opt);
+      }
+      const scratchOpt = document.createElement("option");
+      scratchOpt.value = "__scratch__";
+      scratchOpt.textContent = "Scratchpad (Saved Locally)";
+      demoSelect.appendChild(scratchOpt);
+
+      function loadDemo(id, autoRun) {
+        if (id === "__scratch__") {
+          let saved = "";
+          try { saved = localStorage.getItem(DRAFT_KEY) || ""; } catch (_) {}
+          demoSelect.value = "__scratch__";
+          editor.value = saved || STARTER_CODE;
+          demoTitle.textContent = "Scratchpad";
+          controlsHint.textContent = "Edit & press Assemble & Run (auto-saved)";
+          if (autoRun) assembleAndRun(false);
+          return;
+        }
+        const d = DEMOS.find((x) => x.id === id);
+        if (!d) return;
+        demoSelect.value = d.id;
+        editor.value = d.source;
+        demoTitle.textContent = d.title;
+        controlsHint.textContent = d.controls;
+        if (autoRun) assembleAndRun(false);
+      }
+
+      editor.addEventListener("input", () => {
+        editorDirty = true;
+        try { localStorage.setItem(DRAFT_KEY, editor.value); } catch (_) {}
+      });
+
+      demoSelect.addEventListener("change", () => loadDemo(demoSelect.value, true));
+      paletteSelect.addEventListener("change", () => {
+        vm.paletteMode = paletteSelect.value;
+        drawScreen();
+        renderPaletteStrip();
+      });
+
+      document.getElementById("btnNew").addEventListener("click", () => {
+        demoSelect.value = "__scratch__";
+        editor.value = STARTER_CODE;
+        demoTitle.textContent = "Scratchpad";
+        controlsHint.textContent = "Edit & press Assemble & Run (auto-saved)";
+        try { localStorage.setItem(DRAFT_KEY, editor.value); } catch (_) {}
+        tabEditor.click();
+        editor.focus();
+        assembleAndRun(false);
+      });
+
+      document.getElementById("btnAsmRun").addEventListener("click", () => assembleAndRun(true));
+
+      document.getElementById("btnSave").addEventListener("click", () => {
+        const name = (demoSelect.value === "__scratch__" ? "scratch" : demoSelect.value) + ".gasm";
+        const blob = new Blob([editor.value], { type: "text/plain" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+      });
+
+      document.getElementById("btnRun").addEventListener("click", () => {
+        if (paused && vm.running && !editorDirty) {
+          paused = false;
+          setStateBadge("run", "RUNNING");
+          screenWrap.focus();
+          rafId = requestAnimationFrame(tick);
+        } else {
+          assembleAndRun(true);
+        }
+      });
+
+      document.getElementById("btnPause").addEventListener("click", () => {
+        if (!vm.running) return;
+        paused = !paused;
+        setStateBadge(paused ? "pause" : "run", paused ? "PAUSED" : "RUNNING");
+        if (!paused) {
+          lastFpsSample = performance.now();
+          fpsFrames = 0;
+          rafId = requestAnimationFrame(tick);
+        }
+      });
+
+      document.getElementById("btnStep").addEventListener("click", () => {
+        if (!vm.running) {
+          assembleAndRun(false);
+          paused = true;
+        } else {
+          paused = true;
+        }
+        stopLoop();
+        try {
+          const sig = vm.step();
+          if (sig === "show" || sig === "halt") drawScreen();
+          setStateBadge(vm.running ? "pause" : "", vm.running ? "PAUSED" : "HALTED");
+        } catch (e) {
+          showError(e.message || String(e));
+          setStateBadge("err", "PANIC");
+        }
+        updateUIStats();
+      });
+
+      document.getElementById("btnReset").addEventListener("click", () => assembleAndRun(true));
+      document.getElementById("btnClearConsole").addEventListener("click", () => {
+        consoleBuf = "";
+        consoleEl.textContent = "";
+      });
+
+      document.getElementById("fileInput").addEventListener("change", (ev) => {
+        const file = ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+          editor.value = String(reader.result || "");
+          demoTitle.textContent = file.name;
+          controlsHint.textContent = "Custom loaded file";
+          assembleAndRun(true);
+        };
+        reader.readAsText(file);
+        ev.target.value = "";
+      });
+
+      // Tabs
+      const tabEditor = document.getElementById("tabEditor");
+      const tabInspector = document.getElementById("tabInspector");
+      const tabOpRef = document.getElementById("tabOpRef");
+      const inspector = document.getElementById("inspector");
+      const opRef = document.getElementById("opRef");
+
+      function selectTab(which) {
+        tabEditor.classList.toggle("active", which === "editor");
+        tabInspector.classList.toggle("active", which === "inspector");
+        tabOpRef.classList.toggle("active", which === "opref");
+        editor.style.display = which === "editor" ? "block" : "none";
+        inspector.style.display = which === "inspector" ? "block" : "none";
+        opRef.style.display = which === "opref" ? "block" : "none";
+        if (which === "inspector") updateUIStats();
+      }
+      tabEditor.addEventListener("click", () => selectTab("editor"));
+      tabInspector.addEventListener("click", () => selectTab("inspector"));
+      tabOpRef.addEventListener("click", () => selectTab("opref"));
+
+      // Ctrl+Enter runs editor
+      editor.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          assembleAndRun(true);
+        }
+      });
+
+      // Keyboard mapping matching vm.c (SDL2 -> Windows VK)
+      function mapKeyToVK(e) {
+        if (e.key.length === 1) {
+          const ch = e.key.toUpperCase().charCodeAt(0);
+          if (ch >= 65 && ch <= 90) return ch;
+          if (e.key === " ") return 32;
+        }
+        switch (e.key) {
+          case "Escape": return 27;
+          case "ArrowLeft": return 37;
+          case "ArrowUp": return 38;
+          case "ArrowRight": return 39;
+          case "ArrowDown": return 40;
+          default: return -1;
+        }
+      }
+
+      window.addEventListener("keydown", (e) => {
+        if (document.activeElement === editor) return;
+        const vk = mapKeyToVK(e);
+        if (vk !== -1) {
+          if ([32, 37, 38, 39, 40].includes(vk)) e.preventDefault();
+          vm.setKey(vk, true);
+        }
+      });
+      window.addEventListener("keyup", (e) => {
+        const vk = mapKeyToVK(e);
+        if (vk !== -1) vm.setKey(vk, false);
+      });
+      window.addEventListener("blur", () => {
+        for (let k = 0; k < 256; k++) vm.setKey(k, false);
+      });
+
+      // On-screen touch/mouse buttons
+      document.querySelectorAll(".touch-pad button").forEach((btn) => {
+        const vk = parseInt(btn.dataset.vk, 10);
+        const press = (ev) => { ev.preventDefault(); btn.classList.add("active"); vm.setKey(vk, true); };
+        const release = (ev) => { ev.preventDefault(); btn.classList.remove("active"); vm.setKey(vk, false); };
+        btn.addEventListener("pointerdown", press);
+        btn.addEventListener("pointerup", release);
+        btn.addEventListener("pointerleave", release);
+        btn.addEventListener("pointercancel", release);
+      });
+
+      // Auto-load & run GASM DOOM on open!
+      if (DEMOS.length > 0) {
+        loadDemo("doom", true);
+      }
+    })();
+  </script>
+</body>
+</html>
