@@ -10,6 +10,17 @@ The VM provides support for computation, control flow, functions, memory managem
 > **Status:** Experimental / actively evolving
 
 ---
+# Tests- Demo: 
+
+<img width="645" height="484" alt="plasma" src="https://github.com/user-attachments/assets/df199779-f8ef-4542-baa6-cfac780bd3e1" />
+
+<img width="648" height="490" alt="mandelbrot" src="https://github.com/user-attachments/assets/930f4ceb-3a5f-4789-b171-43e2ca70a5d8" />
+
+<img width="648" height="490" alt="bouncingballs" src="https://github.com/user-attachments/assets/fe55b670-89db-4b28-8eba-a2a1208b7046" />
+
+<img width="642" height="483" alt="raycaster" src="https://github.com/user-attachments/assets/ff3907df-167f-4f15-ba3a-5ad98c61bf53" />
+
+
 
 ## Architecture
 
