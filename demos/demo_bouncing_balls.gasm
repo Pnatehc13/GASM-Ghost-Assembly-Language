@@ -1,0 +1,384 @@
+; =========================================================================
+; GASM VISUAL DEMO: Heap-Allocated Multi-Entity Physics Simulation
+; Allocates 8 entity structs (x, y, vx, vy in Q16.16) on the VM heap.
+; Controls: SPACE = jump impulse, ESC = quit cleanly (frees heap).
+; =========================================================================
+
+; Allocate 8 * 16 = 128 bytes for entities
+PUSH 128
+MALLOC
+STORE 20              ; base ptr
+
+; Initialize 8 entities with staggered positions & velocities
+PUSH 0
+STORE 0               ; i = 0
+LABEL init_loop
+LOAD 0
+PUSH 8
+JGE init_done
+
+; ent = base + i * 16
+LOAD 20
+LOAD 0
+PUSH 4
+SHL
+ADD
+STORE 21
+
+; x = (40 + i * 32) << 16
+LOAD 21
+LOAD 0
+PUSH 32
+MUL
+PUSH 40
+ADD
+PUSH 16
+SHL
+POKE
+
+; y = (40 + (i & 3) * 28) << 16
+LOAD 21
+PUSH 4
+ADD
+LOAD 0
+PUSH 3
+AND
+PUSH 28
+MUL
+PUSH 40
+ADD
+PUSH 16
+SHL
+POKE
+
+; vx = ((i & 1) ? -1 : 1) * (120000 + i * 18000)
+PUSH 120000
+LOAD 0
+PUSH 18000
+MUL
+ADD
+STORE 22
+LOAD 0
+PUSH 1
+AND
+PUSH 0
+JE pos_vx
+PUSH 0
+LOAD 22
+SUB
+STORE 22
+LABEL pos_vx
+LOAD 21
+PUSH 8
+ADD
+LOAD 22
+POKE
+
+; vy = -80000 - (i * 15000)
+LOAD 21
+PUSH 12
+ADD
+PUSH -80000
+LOAD 0
+PUSH 15000
+MUL
+SUB
+POKE
+
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP init_loop
+
+LABEL init_done
+PUSH 0
+STORE 25              ; frame counter
+TICKS
+STORE 26              ; window start ms
+
+LABEL main_loop
+PUSH 27
+KEY
+PUSH 1
+JE exit_prog
+
+; Check SPACE (32) for jump impulse
+PUSH 32
+KEY
+PUSH 1
+JE do_impulse
+JMP clear_screen
+
+LABEL do_impulse
+PUSH 0
+STORE 0
+LABEL imp_loop
+LOAD 0
+PUSH 8
+JGE clear_screen
+LOAD 20
+LOAD 0
+PUSH 4
+SHL
+ADD
+PUSH 12
+ADD
+PUSH -320000
+POKE
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP imp_loop
+
+LABEL clear_screen
+CLS
+
+; Draw arena border (2px thick, gray 140)
+PUSH 0
+PUSH 0
+PUSH 320
+PUSH 2
+PUSH 140
+FILLRECT
+PUSH 238
+PUSH 0
+PUSH 320
+PUSH 2
+PUSH 140
+FILLRECT
+PUSH 0
+PUSH 0
+PUSH 2
+PUSH 240
+PUSH 140
+FILLRECT
+PUSH 318
+PUSH 0
+PUSH 2
+PUSH 240
+PUSH 140
+FILLRECT
+
+; Subtle grid lines (color 35)
+PUSH 60
+PUSH 2
+PUSH 316
+PUSH 1
+PUSH 35
+FILLRECT
+PUSH 120
+PUSH 2
+PUSH 316
+PUSH 1
+PUSH 35
+FILLRECT
+PUSH 180
+PUSH 2
+PUSH 316
+PUSH 1
+PUSH 35
+FILLRECT
+
+; Update & draw each entity
+PUSH 0
+STORE 0
+LABEL ent_loop
+LOAD 0
+PUSH 8
+JGE frame_done
+
+LOAD 20
+LOAD 0
+PUSH 4
+SHL
+ADD
+STORE 21              ; ent ptr
+
+; Load x, y, vx, vy
+LOAD 21
+PEEK
+STORE 10              ; x
+LOAD 21
+PUSH 4
+ADD
+PEEK
+STORE 11              ; y
+LOAD 21
+PUSH 8
+ADD
+PEEK
+STORE 12              ; vx
+LOAD 21
+PUSH 12
+ADD
+PEEK
+STORE 13              ; vy
+
+; Gravity: vy += 14000 (~0.21 px/frame^2)
+LOAD 13
+PUSH 14000
+ADD
+STORE 13
+
+; Integrate: x += vx, y += vy
+LOAD 10
+LOAD 12
+ADD
+STORE 10
+LOAD 11
+LOAD 13
+ADD
+STORE 11
+
+; Wall collisions (box size 14x14 inside [2..318] x [2..238])
+; Left wall: x < 2 << 16 (131072)
+LOAD 10
+PUSH 131072
+JGE check_right
+PUSH 131072
+STORE 10
+PUSH 0
+LOAD 12
+SUB
+STORE 12
+LABEL check_right
+; Right wall: x > (318 - 14) << 16 = 304 << 16 (19922944)
+LOAD 10
+PUSH 19922944
+JLE check_top
+PUSH 19922944
+STORE 10
+PUSH 0
+LOAD 12
+SUB
+STORE 12
+LABEL check_top
+; Top wall: y < 2 << 16 (131072)
+LOAD 11
+PUSH 131072
+JGE check_bottom
+PUSH 131072
+STORE 11
+PUSH 0
+LOAD 13
+SUB
+STORE 13
+LABEL check_bottom
+; Floor: y > (238 - 14) << 16 = 224 << 16 (14680064)
+LOAD 11
+PUSH 14680064
+JLE save_ent
+PUSH 14680064
+STORE 11
+; Bounce with slight damping (vy = -vy * 0.92)
+PUSH 0
+LOAD 13
+SUB
+PUSH 60293
+MUL_FIXED
+STORE 13
+
+LABEL save_ent
+LOAD 21
+LOAD 10
+POKE
+LOAD 21
+PUSH 4
+ADD
+LOAD 11
+POKE
+LOAD 21
+PUSH 8
+ADD
+LOAD 12
+POKE
+LOAD 21
+PUSH 12
+ADD
+LOAD 13
+POKE
+
+; Screen coords
+LOAD 10
+PUSH 16
+SHR
+STORE 14              ; sx
+LOAD 11
+PUSH 16
+SHR
+STORE 15              ; sy
+
+; Floor shadow (brightens as ball gets closer to floor)
+PUSH 234
+LOAD 14
+PUSH 1
+ADD
+PUSH 12
+PUSH 3
+PUSH 50
+FILLRECT
+
+; Entity outer box (brightness varies by index)
+LOAD 0
+PUSH 20
+MUL
+PUSH 115
+ADD
+STORE 16              ; shade 115..255
+
+LOAD 15
+LOAD 14
+PUSH 14
+PUSH 14
+LOAD 16
+FILLRECT
+
+; Entity inner highlight (4x4 white)
+LOAD 15
+PUSH 3
+ADD
+LOAD 14
+PUSH 3
+ADD
+PUSH 4
+PUSH 4
+PUSH 255
+FILLRECT
+
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP ent_loop
+
+LABEL frame_done
+SHOW
+
+LOAD 25
+PUSH 1
+ADD
+STORE 25
+LOAD 25
+PUSH 60
+JL skip_stats
+TICKS
+LOAD 26
+SUB
+PUSH "Physics: 60 frames in %d ms\n"
+PRINT_STR
+PUSH 0
+STORE 25
+TICKS
+STORE 26
+LABEL skip_stats
+
+PUSH 16
+SLEEP
+JMP main_loop
+
+LABEL exit_prog
+LOAD 20
+FREE
+HALT

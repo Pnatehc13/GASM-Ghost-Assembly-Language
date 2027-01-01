@@ -17,7 +17,7 @@
 
 #define STACK_START     0xC00000   // Local variables, return addresses
 #define STACK_SIZE      (2 * 1024 * 1024)
-#define STACK_TOP       (STACK_START + STACK_SIZE)  // Stack grows DOWN 
+#define STACK_TOP       (STACK_START + STACK_SIZE)  // Stack grows UP (sp starts at STACK_START)
 
 #define SCREEN_W        320
 #define SCREEN_H        240

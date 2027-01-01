@@ -1,7 +1,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <windows.h>
+
+#ifdef _WIN32
+	#include <windows.h>
+#else
+	#include <unistd.h>
+	#include <SDL2/SDL.h>
+#endif
+
 #include <time.h>
 #include "gasm.h"
 #define MAX 4096
@@ -32,8 +39,15 @@ typedef struct
 	int running;
 	int reg[32];
 	FILE* files[16];
+
+#ifdef _WIN32
 	HWND hwnd;
 	HDC hdc;
+#else
+	SDL_Window* window;
+	SDL_Renderer* renderer;
+	SDL_Texture* texture;
+#endif
 	Block* heap;
 }VM;
 
@@ -69,7 +83,7 @@ VM* new_Vm()
 
 void vm_panic(char * msg)
 {
-	printf("Panic:%s",msg);
+	printf("Panic: %s\n", msg);
 	exit(1);
 }
 
@@ -79,9 +93,11 @@ int vmread(VM* vm,int addr)
 	{
 		vm_panic("Access Out of Bounds!!");
 	}
-	return (int)(
-		(vm->mem[addr])|(vm->mem[addr+1]<<8)|(vm->mem[addr+2]<<16)|(vm->mem[addr+3]<<24)
-	);
+	uint32_t v = ((uint32_t)vm->mem[addr]) |
+	             ((uint32_t)vm->mem[addr+1] << 8) |
+	             ((uint32_t)vm->mem[addr+2] << 16) |
+	             ((uint32_t)vm->mem[addr+3] << 24);
+	return (int)v;
 }
 
 void vmwrite(VM* vm,int addr,int val)
@@ -181,6 +197,7 @@ void render(VM* vm)
 			pixel[i++] = palette[val]; 
 		}
 	}
+#ifdef _WIN32
 	BITMAPINFO bmi = {0};
 	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
 	bmi.bmiHeader.biWidth = SCREEN_W;
@@ -190,6 +207,12 @@ void render(VM* vm)
 	bmi.bmiHeader.biCompression = BI_RGB;
 
 	StretchDIBits(vm->hdc, 0, 0, 640, 480, 0, 0, SCREEN_W, SCREEN_H, pixel, &bmi, DIB_RGB_COLORS, SRCCOPY);
+#else
+	SDL_UpdateTexture(vm->texture, NULL, pixel, SCREEN_W * sizeof(unsigned int));
+	SDL_RenderClear(vm->renderer);
+	SDL_RenderCopy(vm->renderer, vm->texture, NULL, NULL);
+	SDL_RenderPresent(vm->renderer);
+#endif
 }
 
 
@@ -200,6 +223,11 @@ void handle_blit(VM* vm)
 	int w = pop(vm);
 	int x = pop(vm);
 	int y = pop(vm);
+
+	if (w <= 0 || h <= 0) return;
+	if (a < 0 || (long long)a + (long long)w * h > MEM_SIZE) {
+		vm_panic("BLIT: Source out of bounds!");
+	}
 
 	unsigned char* mem = vm->mem;
 	for(int r = 0;r<h;r++)
@@ -245,14 +273,18 @@ void handle_fillrect(VM* vm)
 
 void handle_ticks(VM* vm)
 {
+#ifdef _WIN32
 	push(vm, (int)GetTickCount());
+#else
+	push(vm, (int)SDL_GetTicks());
+#endif
 }
 
 
 void handle_halt(VM* vm)
 {
 	printf("\n[VM] Execution finished gracefully.\n");
-	exit(0);
+	vm->running = 0;
 }
 void handle_draw(VM* vm)
 {
@@ -272,9 +304,17 @@ void handle_draw(VM* vm)
 void handle_malloc(VM* vm)
 {
 	int s = pop(vm);
+	if (s <= 0) {
+		vm_panic("MALLOC: Size must be positive!");
+	}
+	if ((long long)s + 7 > HEAP_SIZE) {
+		vm_panic("MALLOC: Heap Overflow!");
+	}
 	s = (s+7) & ~7;
+	int heap_end = HEAP_START + HEAP_SIZE;
 	if(vm->heap == NULL)
 	{
+		if (s > HEAP_SIZE) vm_panic("MALLOC: Heap Overflow!");
 		vm->heap = (Block*)malloc(sizeof(Block));
 		vm->heap->addr = HEAP_START;
 		vm->heap->size = s;
@@ -282,7 +322,7 @@ void handle_malloc(VM* vm)
 		push(vm,vm->heap->addr);
 		return;
 	}
-	if(vm->heap->addr != HEAP_START && s < (vm->heap->addr - HEAP_START))
+	if(vm->heap->addr != HEAP_START && s <= (vm->heap->addr - HEAP_START))
 	{
 		Block* new = (Block*)malloc(sizeof(Block));
 		new->addr = HEAP_START;
@@ -295,7 +335,7 @@ void handle_malloc(VM* vm)
 	Block* temp = vm->heap;
 	while(temp->next!=NULL)
 	{
-		if( ((temp->next->addr) - (temp->addr+temp->size)) > s )
+		if( ((temp->next->addr) - (temp->addr+temp->size)) >= s )
 		{
 			Block* new = (Block*)malloc(sizeof(Block));
 			new->addr = temp->addr+temp->size;
@@ -306,6 +346,9 @@ void handle_malloc(VM* vm)
 			return;
 		}
 		else temp = temp->next;
+	}
+	if ((long long)temp->addr + temp->size + s > heap_end) {
+		vm_panic("MALLOC: Heap Overflow!");
 	}
 	Block* new = (Block*)malloc(sizeof(Block));
 	new->addr = temp->addr+temp->size ;
@@ -319,6 +362,7 @@ void handle_malloc(VM* vm)
 void handle_free(VM* vm)
 {
 	int addr = pop(vm);
+	if (vm->heap == NULL) return;
 	Block* temp = vm->heap;
 	if(vm->heap->addr == addr )
 	{
@@ -341,13 +385,21 @@ void handle_memcpy(VM* vm)
 	int size = pop(vm);
 	int dest = pop(vm);
 	int src = pop(vm);
-	memcpy(&vm->mem[dest], &vm->mem[src], size);
+	if (size < 0 || src < 0 || dest < 0 ||
+	    (long long)src + size > MEM_SIZE ||
+	    (long long)dest + size > MEM_SIZE) {
+		vm_panic("MEMCPY: Out of bounds!");
+	}
+	memmove(&vm->mem[dest], &vm->mem[src], size);
 }
 void handle_memset(VM* vm)
 {
 	int size = pop(vm);
 	int val = pop(vm);
 	int dest = pop(vm);
+	if (size < 0 || dest < 0 || (long long)dest + size > MEM_SIZE) {
+		vm_panic("MEMSET: Out of bounds!");
+	}
 	memset(&vm->mem[dest], val, size);
 }
 
@@ -389,8 +441,16 @@ void handle_pop(VM* vm)
 void handle_key(VM* vm)
 {
 	int k = pop(vm);
+#ifdef _WIN32
 	if(GetAsyncKeyState(k) & 0x8000) push(vm, 1);
 	else push(vm, 0);
+#else
+	if (k >= 0 && k < 256) {
+		push(vm, vmread8(vm, INPUT_START + k));
+	} else {
+		push(vm, 0);
+	}
+#endif
 }
 
 void handle_cls(VM* vm)
@@ -452,17 +512,36 @@ void handle_not(VM* vm) { int a = pop(vm); push(vm, ~a); }
 void handle_xor(VM* vm) { int a = pop(vm); int b = pop(vm); push(vm, b ^ a); }
 void handle_shl(VM* vm) { int amt = pop(vm); int val = pop(vm); push(vm, val << amt); }
 void handle_shr(VM* vm) { int amt = pop(vm); int val = pop(vm); push(vm, val >> amt); }
-void handle_mod(VM* vm) { int a = pop(vm); int b = pop(vm); push(vm, b%a); }
+void handle_mod(VM* vm)
+{
+	int a = pop(vm);
+	int b = pop(vm);
+	if (a == 0) vm_panic("MOD: Division by zero");
+	push(vm, b % a);
+}
 
 
 void handle_getsp(VM* vm) { push(vm, vm->sp); }
 void handle_getbp(VM* vm) { push(vm, vm->bp); }
 
 
+static int valid_cstr(VM* vm, int addr)
+{
+	if (addr < 0 || addr >= MEM_SIZE) return 0;
+	for (int i = addr; i < MEM_SIZE; i++) {
+		if (vm->mem[i] == '\0') return 1;
+	}
+	return 0;
+}
+
 void handle_fopen(VM* vm)
 {
 	int mode_addr = pop(vm);
 	int path_addr = pop(vm);
+
+	if (!valid_cstr(vm, mode_addr) || !valid_cstr(vm, path_addr)) {
+		vm_panic("FOPEN: Invalid string pointer!");
+	}
 
 	char* mode = (char*)&vm->mem[mode_addr];
 	char* path = (char*)&vm->mem[path_addr];
@@ -484,6 +563,7 @@ void handle_fclose(VM* vm)
 	if(i<0 || i>15 || vm->files[i] == NULL )vm_panic("INVALID");
 	
 	fclose(vm->files[i]);
+	vm->files[i] = NULL;
 }
 
 void handle_fread(VM* vm)
@@ -494,7 +574,7 @@ void handle_fread(VM* vm)
 
 	if(ind < 0 || ind >15 || vm->files[ind] == NULL) vm_panic("INVALID");
 
-	if(dest + c > MEM_SIZE) vm_panic("MEM out of bounds");
+	if(c < 0 || dest < 0 || (long long)dest + c > MEM_SIZE) vm_panic("MEM out of bounds");
 
 	size_t byteread = fread(&vm->mem[dest],1,c,vm->files[ind]);
 	push(vm,(int)byteread);
@@ -507,7 +587,7 @@ void handle_fwrite(VM* vm)
 
 	if(ind < 0 || ind >15 || vm->files[ind] == NULL) vm_panic("INVALID");
 
-	if(source + c > MEM_SIZE) vm_panic("MEM out of bounds");
+	if(c < 0 || source < 0 || (long long)source + c > MEM_SIZE) vm_panic("MEM out of bounds");
 
 	size_t bwrite = fwrite(&vm->mem[source],1,c,vm->files[ind]);
 	if((int)bwrite == c)push(vm,0);
@@ -587,12 +667,13 @@ void handle_printc(VM* vm)
 void handle_printstr(VM* vm)
 {
 	int addr = pop(vm);
+	if (addr < 0 || addr >= MEM_SIZE) vm_panic("PRINT_STR: Address out of bounds!");
 	// Safe string printing: stop at null or end of memory
 	for(int i = addr; i < MEM_SIZE; i++) 
 	{
 		char c = (char)vmread8(vm, i);
 		if(c == '\0') break;
-		else if(c == '%')
+		else if(c == '%' && i + 1 < MEM_SIZE)
 		{
 			char val = (char)vmread8(vm,i+1);
 			switch(val)
@@ -612,10 +693,9 @@ void handle_printstr(VM* vm)
 				case 's':
 				{
 					int ad = pop(vm);
-					char sc;
-					while(1)
+					while(ad >= 0 && ad < MEM_SIZE)
 					{
-						sc = (char)vmread8(vm,ad);
+						char sc = (char)vmread8(vm,ad);
 						if(sc == '\0')break;
 						putchar(sc);
 						ad++;
@@ -725,6 +805,7 @@ void handle_jge(VM* vm)
 
 void handle_dup(VM* vm)
 {
+	if (vm->sp - 4 < STACK_START) vm_panic("Stack Underflow!!");
 	int val = vmread(vm, vm->sp - 4);
 	push(vm, val);
 }
@@ -844,7 +925,14 @@ Handler dispatch_table[] = {
 
 void cpu(VM* vm)
 {
-	unsigned char opcode = vmread(vm, vm->ip);
+	int raw_op = vmread(vm, vm->ip);
+	int table_len = (int)(sizeof(dispatch_table) / sizeof(dispatch_table[0]));
+	if (raw_op < 0 || raw_op >= table_len || dispatch_table[raw_op] == NULL)
+	{
+		printf("\n[DEBUG] Invalid opcode %d at IP: %d\n", raw_op, vm->ip);
+		vm_panic("Invalid Opcode!!");
+	}
+	unsigned char opcode = (unsigned char)raw_op;
 	dispatch_table[opcode](vm);
 	if(opcode == HALT)
 	{
@@ -858,9 +946,29 @@ void cpu(VM* vm)
 	}
 }
 
+void free_vm(VM* vm)
+{
+	if (!vm) return;
+	for (int i = 0; i < 16; i++) {
+		if (vm->files[i]) {
+			fclose(vm->files[i]);
+			vm->files[i] = NULL;
+		}
+	}
+	Block* cur = vm->heap;
+	while (cur) {
+		Block* next = cur->next;
+		free(cur);
+		cur = next;
+	}
+	vm->heap = NULL;
+	if (vm->mem) free(vm->mem);
+	free(vm);
+}
+
 
 const char g_szClassName[] = "Window";
-
+#ifdef _WIN32
 LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch(msg)
@@ -896,12 +1004,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     }
     return 0;
 }
+#endif
 
 
 
 int vm_start(char* path)
 {
-
+#ifdef _WIN32
 	WNDCLASSEX wc;
     HWND hwnd;
     MSG Msg;
@@ -958,7 +1067,98 @@ int vm_start(char* path)
 		cpu(machine);
 	}
 	ReleaseDC(machine->hwnd, machine->hdc);
-	if (machine->mem) free(machine->mem);
-	free(machine);
+	free_vm(machine);
+	machine = NULL;
 	return 0;
+#else
+	if (SDL_Init(SDL_INIT_VIDEO) < 0) {
+		printf("SDL Init Failed: %s\n", SDL_GetError());
+		return 0;
+	}
+
+	machine = new_Vm();
+
+	machine->window = SDL_CreateWindow(
+		"GASM - Linux SDL2 Window",
+		SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
+		640, 480, SDL_WINDOW_SHOWN
+	);
+
+	if (!machine->window) {
+		printf("Window Creation Failed: %s\n", SDL_GetError());
+		SDL_Quit();
+		return 0;
+	}
+
+	machine->renderer = SDL_CreateRenderer(machine->window, -1, SDL_RENDERER_ACCELERATED);
+	if (!machine->renderer) {
+		printf("Renderer Creation Failed: %s\n", SDL_GetError());
+		SDL_DestroyWindow(machine->window);
+		SDL_Quit();
+		return 0;
+	}
+
+	machine->texture = SDL_CreateTexture(
+		machine->renderer,
+		SDL_PIXELFORMAT_ARGB8888,
+		SDL_TEXTUREACCESS_STREAMING,
+		SCREEN_W, SCREEN_H
+	);
+	if (!machine->texture) {
+		printf("Texture Creation Failed: %s\n", SDL_GetError());
+		SDL_DestroyRenderer(machine->renderer);
+		SDL_DestroyWindow(machine->window);
+		SDL_Quit();
+		return 0;
+	}
+
+	loader(machine, path);
+
+	SDL_Event event;
+	while (machine->running)
+	{
+		while (SDL_PollEvent(&event))
+		{
+			if (event.type == SDL_QUIT) {
+				machine->running = 0;
+			}
+			else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP) {
+				int key = event.key.keysym.sym;
+
+				// Map lowercase a-z keysyms to uppercase matching Windows VK codes
+				if (key >= 'a' && key <= 'z') {
+					key = key - 32;
+				}
+				else {
+					// Map special keys to Windows VK equivalents
+					switch (key) {
+						case SDLK_ESCAPE: key = 27; break;
+						case SDLK_SPACE:  key = 32; break;
+						case SDLK_LEFT:   key = 37; break;
+						case SDLK_UP:     key = 38; break;
+						case SDLK_RIGHT:  key = 39; break;
+						case SDLK_DOWN:   key = 40; break;
+					}
+				}
+
+				if (key >= 0 && key < 256) {
+					vmwrite8(machine, INPUT_START + key, (event.type == SDL_KEYDOWN) ? 1 : 0);
+				}
+			}
+		}
+		cpu(machine);
+	}
+
+	SDL_DestroyTexture(machine->texture);
+	SDL_DestroyRenderer(machine->renderer);
+	SDL_DestroyWindow(machine->window);
+	SDL_Quit();
+
+	free_vm(machine);
+	machine = NULL;
+	return 0;
+#endif
 }
+
+
+

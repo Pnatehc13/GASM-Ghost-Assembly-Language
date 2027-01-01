@@ -1,0 +1,1013 @@
+; =========================================================================
+; GASM VISUAL DEMO: 2.5D Textured Raycaster Corridor (DOOM-style!)
+; Loads 64x64 brick texture from wall_tex.bin onto the VM heap.
+; Controls: W/S (or Up/Down) move, A/D (or Left/Right) turn, ESC quit.
+; Run from repo root: ./gasm demos/demo_raycaster.gasm
+; =========================================================================
+
+global_map 64
+
+; --- Build 8x8 Map (1 = wall, 0 = empty) ---
+; Row 0: 1 1 1 1 1 1 1 1
+PUSH [global_map]
+PUSH 0
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 4
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 8
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 12
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 16
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 20
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 24
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 28
+ADD
+PUSH 1
+POKE
+
+; Row 1: 1 0 0 0 0 0 0 1
+PUSH [global_map]
+PUSH 32
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 60
+ADD
+PUSH 1
+POKE
+
+; Row 2: 1 0 1 1 0 1 0 1
+PUSH [global_map]
+PUSH 64
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 72
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 76
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 84
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 92
+ADD
+PUSH 1
+POKE
+
+; Row 3: 1 0 1 0 0 0 0 1
+PUSH [global_map]
+PUSH 96
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 104
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 124
+ADD
+PUSH 1
+POKE
+
+; Row 4: 1 0 0 0 1 1 0 1
+PUSH [global_map]
+PUSH 128
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 144
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 148
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 156
+ADD
+PUSH 1
+POKE
+
+; Row 5: 1 0 1 0 0 0 0 1
+PUSH [global_map]
+PUSH 160
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 168
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 188
+ADD
+PUSH 1
+POKE
+
+; Row 6: 1 0 0 0 0 1 0 1
+PUSH [global_map]
+PUSH 192
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 212
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 220
+ADD
+PUSH 1
+POKE
+
+; Row 7: 1 1 1 1 1 1 1 1
+PUSH [global_map]
+PUSH 224
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 228
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 232
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 236
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 240
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 244
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 248
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 252
+ADD
+PUSH 1
+POKE
+
+; --- Load 64x64 wall texture (4096 bytes) from wall_tex.bin ---
+PUSH 4096
+MALLOC
+STORE 30              ; tex ptr
+
+PUSH "wall_tex.bin"
+PUSH "rb"
+FOPEN
+STORE 31              ; file handle
+LOAD 31
+PUSH 0
+JL tex_fallback
+LOAD 31
+LOAD 30
+PUSH 4096
+FREAD
+POP
+LOAD 31
+FCLOSE
+JMP tex_ready
+
+LABEL tex_fallback
+; If wall_tex.bin missing, fill solid gray
+LOAD 30
+PUSH 180
+PUSH 4096
+MEMSET
+
+LABEL tex_ready
+; --- Initialize Player Pose (Q16.16) ---
+PUSH 98304            ; posX = 1.5
+STORE 0
+PUSH 98304            ; posY = 1.5
+STORE 1
+PUSH 65536            ; dirX = 1.0
+STORE 2
+PUSH 0                ; dirY = 0.0
+STORE 3
+PUSH 0                ; planeX = 0.0
+STORE 4
+PUSH 43254            ; planeY = 0.66
+STORE 5
+
+PUSH 0
+STORE 28              ; frame count for FPS print
+TICKS
+STORE 29              ; window start ms
+
+LABEL main_loop
+PUSH 27               ; ESC
+KEY
+PUSH 1
+JE exit_prog
+
+; --- INPUT: Move Forward (W=87 / UP=38) ---
+PUSH 87
+KEY
+PUSH 1
+JE move_fwd
+PUSH 38
+KEY
+PUSH 1
+JE move_fwd
+JMP check_back
+
+LABEL move_fwd
+; step = 0.08 (5243)
+LOAD 0
+LOAD 2
+PUSH 5243
+MUL_FIXED
+ADD
+STORE 20
+LOAD 20
+PUSH 16
+SHR
+STORE 22
+LOAD 1
+PUSH 16
+SHR
+STORE 23
+PUSH [global_map]
+LOAD 23
+PUSH 3
+SHL
+LOAD 22
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE fwd_y
+LOAD 20
+STORE 0
+LABEL fwd_y
+LOAD 1
+LOAD 3
+PUSH 5243
+MUL_FIXED
+ADD
+STORE 21
+LOAD 0
+PUSH 16
+SHR
+STORE 22
+LOAD 21
+PUSH 16
+SHR
+STORE 23
+PUSH [global_map]
+LOAD 23
+PUSH 3
+SHL
+LOAD 22
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE check_back
+LOAD 21
+STORE 1
+
+LABEL check_back
+PUSH 83
+KEY
+PUSH 1
+JE move_back
+PUSH 40
+KEY
+PUSH 1
+JE move_back
+JMP check_left
+
+LABEL move_back
+LOAD 0
+LOAD 2
+PUSH 5243
+MUL_FIXED
+SUB
+STORE 20
+LOAD 20
+PUSH 16
+SHR
+STORE 22
+LOAD 1
+PUSH 16
+SHR
+STORE 23
+PUSH [global_map]
+LOAD 23
+PUSH 3
+SHL
+LOAD 22
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE back_y
+LOAD 20
+STORE 0
+LABEL back_y
+LOAD 1
+LOAD 3
+PUSH 5243
+MUL_FIXED
+SUB
+STORE 21
+LOAD 0
+PUSH 16
+SHR
+STORE 22
+LOAD 21
+PUSH 16
+SHR
+STORE 23
+PUSH [global_map]
+LOAD 23
+PUSH 3
+SHL
+LOAD 22
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE check_left
+LOAD 21
+STORE 1
+
+LABEL check_left
+PUSH 65
+KEY
+PUSH 1
+JE rot_left
+PUSH 37
+KEY
+PUSH 1
+JE rot_left
+JMP check_right
+
+LABEL rot_left
+; Rotate by -0.05 rad (cos=65454, sin=-3275)
+LOAD 2
+PUSH 65454
+MUL_FIXED
+LOAD 3
+PUSH -3275
+MUL_FIXED
+SUB
+STORE 20
+LOAD 2
+PUSH -3275
+MUL_FIXED
+LOAD 3
+PUSH 65454
+MUL_FIXED
+ADD
+STORE 3
+LOAD 20
+STORE 2
+
+LOAD 4
+PUSH 65454
+MUL_FIXED
+LOAD 5
+PUSH -3275
+MUL_FIXED
+SUB
+STORE 20
+LOAD 4
+PUSH -3275
+MUL_FIXED
+LOAD 5
+PUSH 65454
+MUL_FIXED
+ADD
+STORE 5
+LOAD 20
+STORE 4
+
+LABEL check_right
+PUSH 68
+KEY
+PUSH 1
+JE rot_right
+PUSH 39
+KEY
+PUSH 1
+JE rot_right
+JMP render_scene
+
+LABEL rot_right
+; Rotate by +0.05 rad (cos=65454, sin=+3275)
+LOAD 2
+PUSH 65454
+MUL_FIXED
+LOAD 3
+PUSH 3275
+MUL_FIXED
+SUB
+STORE 20
+LOAD 2
+PUSH 3275
+MUL_FIXED
+LOAD 3
+PUSH 65454
+MUL_FIXED
+ADD
+STORE 3
+LOAD 20
+STORE 2
+
+LOAD 4
+PUSH 65454
+MUL_FIXED
+LOAD 5
+PUSH 3275
+MUL_FIXED
+SUB
+STORE 20
+LOAD 4
+PUSH 3275
+MUL_FIXED
+LOAD 5
+PUSH 65454
+MUL_FIXED
+ADD
+STORE 5
+LOAD 20
+STORE 4
+
+; --- RENDER CEILING & FLOOR ---
+LABEL render_scene
+PUSH 0
+PUSH 0
+PUSH 320
+PUSH 120
+PUSH 30
+FILLRECT
+PUSH 120
+PUSH 0
+PUSH 320
+PUSH 120
+PUSH 55
+FILLRECT
+
+; --- RAYCAST 80 VERTICAL COLUMNS (each 4px wide) ---
+PUSH 0
+STORE 6               ; col = 0
+
+LABEL col_loop
+LOAD 6
+PUSH 80
+JGE draw_minimap
+
+; cameraX = col * 1638 - 65536 (-1.0..+1.0)
+LOAD 6
+PUSH 1638
+MUL
+PUSH 65536
+SUB
+STORE 7
+
+; rayDirX = dirX + planeX * cameraX
+LOAD 2
+LOAD 4
+LOAD 7
+MUL_FIXED
+ADD
+STORE 8               ; rayDirX
+
+; rayDirY = dirY + planeY * cameraX
+LOAD 3
+LOAD 5
+LOAD 7
+MUL_FIXED
+ADD
+STORE 9               ; rayDirY
+
+; mapX = posX >> 16, mapY = posY >> 16
+LOAD 0
+PUSH 16
+SHR
+STORE 10              ; mapX
+LOAD 1
+PUSH 16
+SHR
+STORE 11              ; mapY
+
+; deltaDistX = abs(1 / rayDirX), guard small values
+LOAD 8
+PUSH -256
+JL ddx_ok
+LOAD 8
+PUSH 256
+JG ddx_ok
+PUSH 16777216
+STORE 12
+JMP calc_ddy
+LABEL ddx_ok
+PUSH 65536
+LOAD 8
+DIV_FIXED
+STORE 12
+LOAD 12
+PUSH 0
+JGE calc_ddy
+PUSH 0
+LOAD 12
+SUB
+STORE 12
+
+LABEL calc_ddy
+LOAD 9
+PUSH -256
+JL ddy_ok
+LOAD 9
+PUSH 256
+JG ddy_ok
+PUSH 16777216
+STORE 13
+JMP calc_stepx
+LABEL ddy_ok
+PUSH 65536
+LOAD 9
+DIV_FIXED
+STORE 13
+LOAD 13
+PUSH 0
+JGE calc_stepx
+PUSH 0
+LOAD 13
+SUB
+STORE 13
+
+LABEL calc_stepx
+LOAD 8
+PUSH 0
+JGE stepx_pos
+PUSH -1
+STORE 14              ; stepX = -1
+; sideDistX = (posX - (mapX << 16)) * deltaDistX
+LOAD 0
+LOAD 10
+PUSH 16
+SHL
+SUB
+LOAD 12
+MUL_FIXED
+STORE 16              ; sideDistX
+JMP calc_stepy
+LABEL stepx_pos
+PUSH 1
+STORE 14              ; stepX = 1
+; sideDistX = (((mapX + 1) << 16) - posX) * deltaDistX
+LOAD 10
+PUSH 1
+ADD
+PUSH 16
+SHL
+LOAD 0
+SUB
+LOAD 12
+MUL_FIXED
+STORE 16
+
+LABEL calc_stepy
+LOAD 9
+PUSH 0
+JGE stepy_pos
+PUSH -1
+STORE 15              ; stepY = -1
+LOAD 1
+LOAD 11
+PUSH 16
+SHL
+SUB
+LOAD 13
+MUL_FIXED
+STORE 17              ; sideDistY
+JMP dda_start
+LABEL stepy_pos
+PUSH 1
+STORE 15              ; stepY = 1
+LOAD 11
+PUSH 1
+ADD
+PUSH 16
+SHL
+LOAD 1
+SUB
+LOAD 13
+MUL_FIXED
+STORE 17
+
+LABEL dda_start
+PUSH 0
+STORE 18              ; side (0=X, 1=Y)
+PUSH 0
+STORE 19              ; steps
+
+LABEL dda_loop
+LOAD 19
+PUSH 24
+JGE dda_done
+LOAD 16
+LOAD 17
+JGE dda_y
+LOAD 16
+LOAD 12
+ADD
+STORE 16
+LOAD 10
+LOAD 14
+ADD
+STORE 10
+PUSH 0
+STORE 18
+JMP dda_check
+LABEL dda_y
+LOAD 17
+LOAD 13
+ADD
+STORE 17
+LOAD 11
+LOAD 15
+ADD
+STORE 11
+PUSH 1
+STORE 18
+
+LABEL dda_check
+; Bounds check mapX, mapY in [0, 7]
+LOAD 10
+PUSH 0
+JL dda_done
+LOAD 10
+PUSH 7
+JG dda_done
+LOAD 11
+PUSH 0
+JL dda_done
+LOAD 11
+PUSH 7
+JG dda_done
+
+PUSH [global_map]
+LOAD 11
+PUSH 3
+SHL
+LOAD 10
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE dda_done
+
+LOAD 19
+PUSH 1
+ADD
+STORE 19
+JMP dda_loop
+
+LABEL dda_done
+; perpWallDist
+LOAD 18
+PUSH 0
+JNE perp_y
+LOAD 16
+LOAD 12
+SUB
+STORE 20
+JMP clamp_dist
+LABEL perp_y
+LOAD 17
+LOAD 13
+SUB
+STORE 20
+
+LABEL clamp_dist
+LOAD 20
+PUSH 4096
+JGE dist_ok
+PUSH 4096
+STORE 20
+LABEL dist_ok
+
+; lineHeight = (240 * 65536 / perpWallDist) >> 16
+PUSH 15728640
+LOAD 20
+DIV_FIXED
+PUSH 16
+SHR
+STORE 21
+LOAD 21
+PUSH 1
+JGE lh_ok
+PUSH 1
+STORE 21
+LABEL lh_ok
+
+; Compute texX (0..63) from hit coordinate
+LOAD 18
+PUSH 0
+JNE wallx_y
+LOAD 1
+LOAD 20
+LOAD 9
+MUL_FIXED
+ADD
+STORE 22
+JMP finish_texx
+LABEL wallx_y
+LOAD 0
+LOAD 20
+LOAD 8
+MUL_FIXED
+ADD
+STORE 22
+LABEL finish_texx
+LOAD 22
+PUSH 65535
+AND
+PUSH 10
+SHR
+STORE 22              ; texX = (frac * 64) >> 16
+
+; drawStart = max(0, 120 - lineHeight/2)
+PUSH 120
+LOAD 21
+PUSH 1
+SHR
+SUB
+STORE 23
+LOAD 23
+PUSH 0
+JGE ds_ok
+PUSH 0
+STORE 23
+LABEL ds_ok
+
+; drawEnd = min(240, 120 + lineHeight/2)
+PUSH 120
+LOAD 21
+PUSH 1
+SHR
+ADD
+STORE 24
+LOAD 24
+PUSH 240
+JLE de_ok
+PUSH 240
+STORE 24
+LABEL de_ok
+
+; Screen X = col * 4
+LOAD 6
+PUSH 2
+SHL
+STORE 25
+
+; Draw textured vertical slice in 4px-tall steps
+LOAD 23
+STORE 26              ; sy = drawStart
+LABEL slice_loop
+LOAD 26
+LOAD 24
+JGE next_col
+
+; texY = ((sy - (120 - lineHeight/2)) * 64) / lineHeight
+LOAD 26
+PUSH 120
+LOAD 21
+PUSH 1
+SHR
+SUB
+SUB
+PUSH 6
+SHL
+LOAD 21
+DIV
+PUSH 63
+AND
+STORE 27              ; texY
+
+; Sample texture pixel at tex + texY*64 + texX
+LOAD 30
+LOAD 27
+PUSH 6
+SHL
+ADD
+LOAD 22
+ADD
+PEEK8
+STORE 27              ; tex color
+
+; Darken Y-side walls for clear 3D contrast
+LOAD 18
+PUSH 0
+JE no_shade
+LOAD 27
+PUSH 50
+SUB
+STORE 27
+LOAD 27
+PUSH 16
+JGE no_shade
+PUSH 16
+STORE 27
+LABEL no_shade
+
+; FILLRECT(sy, sx, 4, 4, color)
+LOAD 26
+LOAD 25
+PUSH 4
+PUSH 4
+LOAD 27
+FILLRECT
+
+LOAD 26
+PUSH 4
+ADD
+STORE 26
+JMP slice_loop
+
+LABEL next_col
+LOAD 6
+PUSH 1
+ADD
+STORE 6
+JMP col_loop
+
+; --- DRAW 8x8 MINIMAP (top-left corner, 4px per cell) ---
+LABEL draw_minimap
+PUSH 0
+STORE 11
+LABEL mm_y
+LOAD 11
+PUSH 8
+JGE mm_player
+PUSH 0
+STORE 10
+LABEL mm_x
+LOAD 10
+PUSH 8
+JGE mm_next_y
+PUSH [global_map]
+LOAD 11
+PUSH 3
+SHL
+LOAD 10
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JE mm_empty
+PUSH 200
+STORE 27
+JMP mm_draw
+LABEL mm_empty
+PUSH 20
+STORE 27
+LABEL mm_draw
+LOAD 11
+PUSH 2
+SHL
+PUSH 4
+ADD
+LOAD 10
+PUSH 2
+SHL
+PUSH 4
+ADD
+PUSH 4
+PUSH 4
+LOAD 27
+FILLRECT
+LOAD 10
+PUSH 1
+ADD
+STORE 10
+JMP mm_x
+LABEL mm_next_y
+LOAD 11
+PUSH 1
+ADD
+STORE 11
+JMP mm_y
+
+LABEL mm_player
+LOAD 1
+PUSH 16
+SHR
+PUSH 2
+SHL
+PUSH 5
+ADD
+LOAD 0
+PUSH 16
+SHR
+PUSH 2
+SHL
+PUSH 5
+ADD
+PUSH 2
+PUSH 2
+PUSH 255
+FILLRECT
+
+SHOW
+
+LOAD 28
+PUSH 1
+ADD
+STORE 28
+LOAD 28
+PUSH 30
+JL skip_rc_fps
+TICKS
+LOAD 29
+SUB
+PUSH "Raycaster: 30 frames in %d ms\n"
+PRINT_STR
+PUSH 0
+STORE 28
+TICKS
+STORE 29
+LABEL skip_rc_fps
+
+PUSH 16
+SLEEP
+JMP main_loop
+
+LABEL exit_prog
+LOAD 30
+FREE
+HALT

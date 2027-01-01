@@ -1,0 +1,145 @@
+; =========================================================================
+; GASM VISUAL DEMO: Animated Interference Plasma (64x48 blocks, 320x240)
+; Press ESC to exit. Prints timing every 30 frames.
+; =========================================================================
+
+PUSH 0
+STORE 0               ; t = 0
+PUSH 0
+STORE 10              ; frame_in_window = 0
+TICKS
+STORE 11              ; window_start_ms
+
+LABEL frame_loop
+PUSH 27
+KEY
+PUSH 1
+JE exit_prog
+
+PUSH 0
+STORE 2               ; gy = 0
+
+LABEL y_loop
+LOAD 2
+PUSH 48
+JGE frame_done
+
+; sy = gy * 5
+LOAD 2
+PUSH 5
+MUL
+STORE 4
+
+PUSH 0
+STORE 1               ; gx = 0
+
+LABEL x_loop
+LOAD 1
+PUSH 64
+JGE next_row
+
+; sx = gx * 5
+LOAD 1
+PUSH 5
+MUL
+STORE 3
+
+; Pattern A: ((gx + t) ^ (gy + (t >> 1))) << 2
+LOAD 1
+LOAD 0
+ADD
+LOAD 2
+LOAD 0
+PUSH 1
+SHR
+ADD
+XOR
+PUSH 2
+SHL
+
+; Pattern B: ((gx + gy - t) & 31) << 3
+LOAD 1
+LOAD 2
+ADD
+LOAD 0
+SUB
+PUSH 31
+AND
+PUSH 3
+SHL
+
+ADD
+PUSH 255
+AND
+STORE 5               ; u = 0..255
+
+; Smooth triangle wave: if u > 127, u = 255 - u
+LOAD 5
+PUSH 127
+JLE no_fold
+PUSH 255
+LOAD 5
+SUB
+STORE 5
+LABEL no_fold
+
+; Brightness = u << 1 (0..254)
+LOAD 5
+PUSH 1
+SHL
+STORE 6
+
+; FILLRECT expects: Y, X, W, H, Color
+LOAD 4
+LOAD 3
+PUSH 5
+PUSH 5
+LOAD 6
+FILLRECT
+
+LOAD 1
+PUSH 1
+ADD
+STORE 1
+JMP x_loop
+
+LABEL next_row
+LOAD 2
+PUSH 1
+ADD
+STORE 2
+JMP y_loop
+
+LABEL frame_done
+SHOW
+
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+
+LOAD 10
+PUSH 1
+ADD
+STORE 10
+LOAD 10
+PUSH 30
+JL skip_fps
+
+TICKS
+LOAD 11
+SUB
+PUSH "Plasma: 30 frames in %d ms\n"
+PRINT_STR
+PUSH 0
+STORE 10
+TICKS
+STORE 11
+
+LABEL skip_fps
+PUSH 16
+SLEEP
+JMP frame_loop
+
+LABEL exit_prog
+HALT

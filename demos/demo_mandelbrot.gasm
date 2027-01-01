@@ -1,0 +1,166 @@
+; =========================================================================
+; GASM VISUAL DEMO: 16.16 Fixed-Point Mandelbrot Fractal (320x240)
+; Press ESC to exit after rendering finishes.
+; =========================================================================
+
+CLS
+TICKS
+STORE 20              ; t_start
+
+PUSH 0
+STORE 1               ; py = 0
+
+LABEL y_loop
+LOAD 1
+PUSH 240
+JGE render_done
+
+; c_im = -73728 + py * 614
+LOAD 1
+PUSH 614
+MUL
+PUSH -73728
+ADD
+STORE 3               ; c_im
+
+PUSH 0
+STORE 0               ; px = 0
+
+LABEL x_loop
+LOAD 0
+PUSH 320
+JGE next_row
+
+; c_re = -131072 + px * 614
+LOAD 0
+PUSH 614
+MUL
+PUSH -131072
+ADD
+STORE 2               ; c_re
+
+PUSH 0
+STORE 4               ; zr = 0
+PUSH 0
+STORE 5               ; zi = 0
+PUSH 0
+STORE 6               ; iter = 0
+
+LABEL iter_loop
+LOAD 6
+PUSH 32
+JGE iter_done
+
+; zr2 = zr * zr, zi2 = zi * zi
+LOAD 4
+LOAD 4
+MUL_FIXED
+STORE 7               ; zr2
+
+LOAD 5
+LOAD 5
+MUL_FIXED
+STORE 8               ; zi2
+
+; escape check: zr2 + zi2 > 4.0 (262144)
+LOAD 7
+LOAD 8
+ADD
+PUSH 262144
+JG iter_done
+
+; zi_new = 2 * zr * zi + c_im
+LOAD 4
+LOAD 5
+MUL_FIXED
+PUSH 1
+SHL
+LOAD 3
+ADD
+STORE 9               ; zi_new
+
+; zr_new = zr2 - zi2 + c_re
+LOAD 7
+LOAD 8
+SUB
+LOAD 2
+ADD
+STORE 4               ; zr = zr_new
+
+LOAD 9
+STORE 5               ; zi = zi_new
+
+LOAD 6
+PUSH 1
+ADD
+STORE 6
+JMP iter_loop
+
+LABEL iter_done
+; color = 0 if inside set (iter == 32), else (iter * 8)
+LOAD 6
+PUSH 32
+JE inside_set
+LOAD 6
+PUSH 3
+SHL
+STORE 10
+JMP plot_pixel
+
+LABEL inside_set
+PUSH 0
+STORE 10
+
+LABEL plot_pixel
+LOAD 0
+LOAD 1
+LOAD 10
+DRAW
+
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP x_loop
+
+LABEL next_row
+; Present progressively every 8 rows
+LOAD 1
+PUSH 7
+AND
+PUSH 0
+JNE skip_show
+SHOW
+LABEL skip_show
+
+; Allow ESC during render
+PUSH 27
+KEY
+PUSH 1
+JE exit_prog
+
+LOAD 1
+PUSH 1
+ADD
+STORE 1
+JMP y_loop
+
+LABEL render_done
+SHOW
+TICKS
+LOAD 20
+SUB
+PUSH "Mandelbrot 320x240 rendered in %d ms (press ESC to quit)\n"
+PRINT_STR
+
+LABEL wait_esc
+PUSH 27
+KEY
+PUSH 1
+JE exit_prog
+PUSH 16
+SLEEP
+JMP wait_esc
+
+LABEL exit_prog
+HALT

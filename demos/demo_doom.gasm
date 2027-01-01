@@ -1,0 +1,3213 @@
+; =========================================================================
+; GASM DOOM - First-Person 2.5D Textured Arena Shooter
+; Built 100% in GASM bytecode (no VM modifications).
+;
+; Features:
+;   - 10x10 textured arena loaded from wall_tex.bin (64x64 brick texture)
+;   - 16.16 fixed-point DDA raycaster with side shading & distance fog
+;   - Per-column Z-buffer for proper enemy occlusion behind walls
+;   - Heap-allocated enemy array (MALLOC/FREE) with chase AI & wave system
+;   - Back-to-front depth-sorted enemy sprites with hurt flash & shadows
+;   - Hitscan shooting with recoil, muzzle flash, walk bob, and crosshair
+;   - Classic bottom HUD: health bar, 10x10 live radar minimap, wave/score
+;   - Damage flash border, game-over screen, instant restart (R)
+;
+; Controls:
+;   W/S or Up/Down     : Move forward / back
+;   A/D or Left/Right  : Turn left / right
+;   SPACE              : Fire
+;   R                  : Restart
+;   ESC                : Quit cleanly (frees heap buffers)
+;
+; Run from repo root:
+;   ./gasm demos/demo_doom.gasm
+; =========================================================================
+
+global_map 100
+global_zbuf 80
+global_player 8       ; 0:x 1:y 2:dx 3:dy 4:px 5:py 6:hp 7:score
+global_state 8        ; 0:wave 1:fire_cd 2:flash 3:bob 4:dmg_flash 5:over 6:moving 7:frames
+global_tex_ptr 1
+global_ent_ptr 1
+global_spawn_x 4
+global_spawn_y 4
+global_order 4
+global_dist 4
+global_fps 2          ; 0:count 1:start_ticks
+
+; --- Print controls banner ---
+PUSH "=== GASM DOOM ===\n"
+PRINT_STR
+PUSH "Controls: W/S (or Up/Down) move, A/D (or Left/Right) turn, SPACE fire, R restart, ESC quit\n"
+PRINT_STR
+
+; --- Build 10x10 Arena Map (1 = wall, 0 = open) ---
+; Row 0: 1 1 1 1 1 1 1 1 1 1
+PUSH 0
+STORE 0
+LABEL map_top
+LOAD 0
+PUSH 10
+JGE map_top_done
+PUSH [global_map]
+LOAD 0
+PUSH 2
+SHL
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+LOAD 0
+PUSH 90
+ADD
+PUSH 2
+SHL
+ADD
+PUSH 1
+POKE
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP map_top
+LABEL map_top_done
+
+; Left & right borders (rows 1..8)
+PUSH 1
+STORE 0
+LABEL map_sides
+LOAD 0
+PUSH 9
+JGE map_sides_done
+PUSH [global_map]
+LOAD 0
+PUSH 10
+MUL
+PUSH 2
+SHL
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+LOAD 0
+PUSH 10
+MUL
+PUSH 9
+ADD
+PUSH 2
+SHL
+ADD
+PUSH 1
+POKE
+LOAD 0
+PUSH 1
+ADD
+STORE 0
+JMP map_sides
+LABEL map_sides_done
+
+; Interior pillars & cover walls
+; Pillar 1: (2,2), (3,2)
+PUSH [global_map]
+PUSH 88
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 92
+ADD
+PUSH 1
+POKE
+; Pillar 2: (6,2), (7,2)
+PUSH [global_map]
+PUSH 104
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 108
+ADD
+PUSH 1
+POKE
+; Center bunker: (4,4), (5,4), (4,5) -- open on south-east
+PUSH [global_map]
+PUSH 176
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 180
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 216
+ADD
+PUSH 1
+POKE
+; Pillar 3: (2,7), (2,6)
+PUSH [global_map]
+PUSH 248
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 288
+ADD
+PUSH 1
+POKE
+; Pillar 4: (7,6), (7,7)
+PUSH [global_map]
+PUSH 268
+ADD
+PUSH 1
+POKE
+PUSH [global_map]
+PUSH 308
+ADD
+PUSH 1
+POKE
+
+; --- Spawn coordinates (4 corners, Q16.16) ---
+; (8.5, 1.5), (8.5, 8.5), (1.5, 8.5), (5.5, 7.5)
+PUSH [global_spawn_x]
+PUSH 557056
+POKE
+PUSH [global_spawn_y]
+PUSH 98304
+POKE
+
+PUSH [global_spawn_x]
+PUSH 4
+ADD
+PUSH 557056
+POKE
+PUSH [global_spawn_y]
+PUSH 4
+ADD
+PUSH 557056
+POKE
+
+PUSH [global_spawn_x]
+PUSH 8
+ADD
+PUSH 98304
+POKE
+PUSH [global_spawn_y]
+PUSH 8
+ADD
+PUSH 557056
+POKE
+
+PUSH [global_spawn_x]
+PUSH 12
+ADD
+PUSH 360448
+POKE
+PUSH [global_spawn_y]
+PUSH 12
+ADD
+PUSH 491520
+POKE
+
+; --- Allocate Heap Buffers ---
+; Texture: 64x64 bytes = 4096 bytes
+PUSH 4096
+MALLOC
+STORE 0
+PUSH [global_tex_ptr]
+LOAD 0
+POKE
+
+; Load wall_tex.bin (fallback to solid gray brick-ish pattern)
+PUSH "wall_tex.bin"
+PUSH "rb"
+FOPEN
+STORE 1
+LOAD 1
+PUSH 0
+JL tex_fallback
+LOAD 1
+LOAD 0
+PUSH 4096
+FREAD
+POP
+LOAD 1
+FCLOSE
+JMP tex_ready
+
+LABEL tex_fallback
+LOAD 0
+PUSH 175
+PUSH 4096
+MEMSET
+
+LABEL tex_ready
+; Enemy array: 4 enemies * 24 bytes = 96 bytes
+PUSH 96
+MALLOC
+STORE 0
+PUSH [global_ent_ptr]
+LOAD 0
+POKE
+
+; Init FPS tracker
+PUSH [global_fps]
+PUSH 0
+POKE
+PUSH [global_fps]
+PUSH 4
+ADD
+TICKS
+POKE
+
+CALL reset_game
+
+; =========================================================================
+; MAIN LOOP
+; =========================================================================
+LABEL main_loop
+PUSH 27               ; ESC quits cleanly
+KEY
+PUSH 1
+JE exit_game
+
+; R restarts anytime (essential on Game Over)
+PUSH 82
+KEY
+PUSH 1
+JE do_restart
+JMP check_over
+
+LABEL do_restart
+CALL reset_game
+PUSH 120
+SLEEP
+JMP main_loop
+
+LABEL check_over
+PUSH [global_state]
+PUSH 20
+ADD
+PEEK
+PUSH 1
+JE render_all
+
+; --- Active Gameplay Update ---
+CALL update_timers
+CALL handle_input
+CALL update_enemies
+CALL check_wave_clear
+
+LABEL render_all
+CALL render_floor_ceil
+CALL render_walls
+CALL render_enemies
+CALL render_weapon
+CALL render_hud
+
+; Frame pacing & damage/game-over overlays
+PUSH [global_state]
+PUSH 16
+ADD
+PEEK
+PUSH 0
+JLE no_dmg_fx
+; Bright border vignette when taking damage
+PUSH 0
+PUSH 0
+PUSH 320
+PUSH 5
+PUSH 255
+FILLRECT
+PUSH 195
+PUSH 0
+PUSH 320
+PUSH 5
+PUSH 255
+FILLRECT
+PUSH 0
+PUSH 0
+PUSH 5
+PUSH 200
+PUSH 255
+FILLRECT
+PUSH 315
+PUSH 0
+PUSH 5
+PUSH 200
+PUSH 255
+FILLRECT
+LABEL no_dmg_fx
+
+; Game over banner
+PUSH [global_state]
+PUSH 20
+ADD
+PEEK
+PUSH 1
+JNE no_gameover_fx
+PUSH 76
+PUSH 50
+PUSH 220
+PUSH 48
+PUSH 15
+FILLRECT
+PUSH 76
+PUSH 50
+PUSH 220
+PUSH 2
+PUSH 255
+FILLRECT
+PUSH 122
+PUSH 50
+PUSH 220
+PUSH 2
+PUSH 255
+FILLRECT
+PUSH 76
+PUSH 50
+PUSH 2
+PUSH 48
+PUSH 255
+FILLRECT
+PUSH 268
+PUSH 50
+PUSH 2
+PUSH 48
+PUSH 255
+FILLRECT
+; Stylized "X" skull mark inside banner
+PUSH 0
+STORE 0
+LABEL gx_loop
+LOAD 0
+PUSH 24
+JGE gx_done
+PUSH 88
+LOAD 0
+ADD
+PUSH 148
+LOAD 0
+ADD
+PUSH 3
+PUSH 3
+PUSH 240
+FILLRECT
+PUSH 88
+LOAD 0
+ADD
+PUSH 172
+LOAD 0
+SUB
+PUSH 3
+PUSH 3
+PUSH 240
+FILLRECT
+LOAD 0
+PUSH 2
+ADD
+STORE 0
+JMP gx_loop
+LABEL gx_done
+LABEL no_gameover_fx
+
+SHOW
+
+; Increment frame counter
+PUSH [global_state]
+PUSH 28
+ADD
+DUP
+PEEK
+PUSH 1
+ADD
+POKE
+
+; Print FPS stats every 60 frames
+PUSH [global_fps]
+PEEK
+PUSH 1
+ADD
+STORE 0
+PUSH [global_fps]
+LOAD 0
+POKE
+LOAD 0
+PUSH 60
+JL skip_fps
+TICKS
+PUSH [global_fps]
+PUSH 4
+ADD
+PEEK
+SUB
+STORE 1
+PUSH [global_player]
+PUSH 28
+ADD
+PEEK
+PUSH [global_state]
+PEEK
+PUSH [global_player]
+PUSH 24
+ADD
+PEEK
+LOAD 1
+PUSH "[DOOM] 60f in %d ms | HP:%d Wave:%d Score:%d\n"
+PRINT_STR
+PUSH [global_fps]
+PUSH 0
+POKE
+PUSH [global_fps]
+PUSH 4
+ADD
+TICKS
+POKE
+LABEL skip_fps
+
+; No artificial SLEEP 16 — run at full speed for responsive movement!
+JMP main_loop
+
+LABEL exit_game
+PUSH [global_tex_ptr]
+PEEK
+FREE
+PUSH [global_ent_ptr]
+PEEK
+FREE
+PUSH "Thanks for playing GASM DOOM!\n"
+PRINT_STR
+HALT
+
+; =========================================================================
+; SUBROUTINE: reset_game
+; =========================================================================
+FUNC reset_game
+; Player at (1.5, 1.5), facing east (+1, 0), FOV plane (0, 0.66), HP=100, Score=0
+PUSH [global_player]
+PUSH 98304
+POKE
+PUSH [global_player]
+PUSH 4
+ADD
+PUSH 98304
+POKE
+PUSH [global_player]
+PUSH 8
+ADD
+PUSH 65536
+POKE
+PUSH [global_player]
+PUSH 12
+ADD
+PUSH 0
+POKE
+PUSH [global_player]
+PUSH 16
+ADD
+PUSH 0
+POKE
+PUSH [global_player]
+PUSH 20
+ADD
+PUSH 43254
+POKE
+PUSH [global_player]
+PUSH 24
+ADD
+PUSH 100
+POKE
+PUSH [global_player]
+PUSH 28
+ADD
+PUSH 0
+POKE
+
+; State: wave=1, timers=0, over=0
+PUSH [global_state]
+PUSH 1
+POKE
+PUSH [global_state]
+PUSH 4
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 8
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 12
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 16
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 20
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 24
+ADD
+PUSH 0
+POKE
+PUSH [global_state]
+PUSH 28
+ADD
+PUSH 0
+POKE
+
+CALL spawn_wave
+RET
+
+; =========================================================================
+; SUBROUTINE: spawn_wave
+; =========================================================================
+FUNC spawn_wave
+PUSH [global_ent_ptr]
+PEEK
+STORE 0               ; ent base
+PUSH 0
+STORE 1               ; i = 0
+LABEL sw_loop
+LOAD 1
+PUSH 4
+JGE sw_done
+
+LOAD 0
+LOAD 1
+PUSH 24
+MUL
+ADD
+STORE 2               ; ent ptr
+
+; x = spawn_x[i]
+LOAD 2
+PUSH [global_spawn_x]
+LOAD 1
+PUSH 2
+SHL
+ADD
+PEEK
+POKE
+; y = spawn_y[i]
+LOAD 2
+PUSH 4
+ADD
+PUSH [global_spawn_y]
+LOAD 1
+PUSH 2
+SHL
+ADD
+PEEK
+POKE
+; hp = 3 (scales slightly on later waves: 2 + wave)
+LOAD 2
+PUSH 8
+ADD
+PUSH 2
+PUSH [global_state]
+PEEK
+ADD
+POKE
+; alive = 1
+LOAD 2
+PUSH 12
+ADD
+PUSH 1
+POKE
+; hurt_timer = 0
+LOAD 2
+PUSH 16
+ADD
+PUSH 0
+POKE
+; attack_cd = 15
+LOAD 2
+PUSH 20
+ADD
+PUSH 15
+POKE
+
+LOAD 1
+PUSH 1
+ADD
+STORE 1
+JMP sw_loop
+LABEL sw_done
+RET
+
+; =========================================================================
+; SUBROUTINE: update_timers
+; =========================================================================
+FUNC update_timers
+; fire_cd
+PUSH [global_state]
+PUSH 4
+ADD
+PEEK
+PUSH 0
+JLE ut_flash
+PUSH [global_state]
+PUSH 4
+ADD
+DUP
+PEEK
+PUSH 1
+SUB
+POKE
+LABEL ut_flash
+; flash_timer
+PUSH [global_state]
+PUSH 8
+ADD
+PEEK
+PUSH 0
+JLE ut_dmg
+PUSH [global_state]
+PUSH 8
+ADD
+DUP
+PEEK
+PUSH 1
+SUB
+POKE
+LABEL ut_dmg
+; damage_flash
+PUSH [global_state]
+PUSH 16
+ADD
+PEEK
+PUSH 0
+JLE ut_moving
+PUSH [global_state]
+PUSH 16
+ADD
+DUP
+PEEK
+PUSH 1
+SUB
+POKE
+LABEL ut_moving
+; reset moving flag
+PUSH [global_state]
+PUSH 24
+ADD
+PUSH 0
+POKE
+RET
+
+; =========================================================================
+; SUBROUTINE: handle_input
+; =========================================================================
+FUNC handle_input
+; Load player pose into R0..R5
+PUSH [global_player]
+PEEK
+STORE 0               ; posX
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+STORE 1               ; posY
+PUSH [global_player]
+PUSH 8
+ADD
+PEEK
+STORE 2               ; dirX
+PUSH [global_player]
+PUSH 12
+ADD
+PEEK
+STORE 3               ; dirY
+PUSH [global_player]
+PUSH 16
+ADD
+PEEK
+STORE 4               ; planeX
+PUSH [global_player]
+PUSH 20
+ADD
+PEEK
+STORE 5               ; planeY
+
+; Forward: W (87) / UP (38)
+PUSH 87
+KEY
+PUSH 1
+JE hi_fwd
+PUSH 38
+KEY
+PUSH 1
+JE hi_fwd
+JMP hi_chk_back
+LABEL hi_fwd
+PUSH [global_state]
+PUSH 24
+ADD
+PUSH 1
+POKE
+LOAD 0
+LOAD 2
+PUSH 10486
+MUL_FIXED
+ADD
+STORE 10              ; nx
+LOAD 10
+PUSH 16
+SHR
+STORE 12
+LOAD 1
+PUSH 16
+SHR
+STORE 13
+PUSH [global_map]
+LOAD 13
+PUSH 10
+MUL
+LOAD 12
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE hi_fwd_y
+LOAD 10
+STORE 0
+LABEL hi_fwd_y
+LOAD 1
+LOAD 3
+PUSH 10486
+MUL_FIXED
+ADD
+STORE 11              ; ny
+LOAD 0
+PUSH 16
+SHR
+STORE 12
+LOAD 11
+PUSH 16
+SHR
+STORE 13
+PUSH [global_map]
+LOAD 13
+PUSH 10
+MUL
+LOAD 12
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE hi_chk_back
+LOAD 11
+STORE 1
+
+LABEL hi_chk_back
+PUSH 83
+KEY
+PUSH 1
+JE hi_back
+PUSH 40
+KEY
+PUSH 1
+JE hi_back
+JMP hi_chk_left
+LABEL hi_back
+PUSH [global_state]
+PUSH 24
+ADD
+PUSH 1
+POKE
+LOAD 0
+LOAD 2
+PUSH 10486
+MUL_FIXED
+SUB
+STORE 10
+LOAD 10
+PUSH 16
+SHR
+STORE 12
+LOAD 1
+PUSH 16
+SHR
+STORE 13
+PUSH [global_map]
+LOAD 13
+PUSH 10
+MUL
+LOAD 12
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE hi_back_y
+LOAD 10
+STORE 0
+LABEL hi_back_y
+LOAD 1
+LOAD 3
+PUSH 10486
+MUL_FIXED
+SUB
+STORE 11
+LOAD 0
+PUSH 16
+SHR
+STORE 12
+LOAD 11
+PUSH 16
+SHR
+STORE 13
+PUSH [global_map]
+LOAD 13
+PUSH 10
+MUL
+LOAD 12
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE hi_chk_left
+LOAD 11
+STORE 1
+
+LABEL hi_chk_left
+PUSH 65
+KEY
+PUSH 1
+JE hi_rot_l
+PUSH 37
+KEY
+PUSH 1
+JE hi_rot_l
+JMP hi_chk_right
+LABEL hi_rot_l
+; Rotate by -0.09 rad (cos=65270, sin=-5890)
+LOAD 2
+PUSH 65270
+MUL_FIXED
+LOAD 3
+PUSH -5890
+MUL_FIXED
+SUB
+STORE 10
+LOAD 2
+PUSH -5890
+MUL_FIXED
+LOAD 3
+PUSH 65270
+MUL_FIXED
+ADD
+STORE 3
+LOAD 10
+STORE 2
+
+LOAD 4
+PUSH 65270
+MUL_FIXED
+LOAD 5
+PUSH -5890
+MUL_FIXED
+SUB
+STORE 10
+LOAD 4
+PUSH -5890
+MUL_FIXED
+LOAD 5
+PUSH 65270
+MUL_FIXED
+ADD
+STORE 5
+LOAD 10
+STORE 4
+
+LABEL hi_chk_right
+PUSH 68
+KEY
+PUSH 1
+JE hi_rot_r
+PUSH 39
+KEY
+PUSH 1
+JE hi_rot_r
+JMP hi_save_pose
+LABEL hi_rot_r
+; Rotate by +0.09 rad (cos=65270, sin=+5890)
+LOAD 2
+PUSH 65270
+MUL_FIXED
+LOAD 3
+PUSH 5890
+MUL_FIXED
+SUB
+STORE 10
+LOAD 2
+PUSH 5890
+MUL_FIXED
+LOAD 3
+PUSH 65270
+MUL_FIXED
+ADD
+STORE 3
+LOAD 10
+STORE 2
+
+LOAD 4
+PUSH 65270
+MUL_FIXED
+LOAD 5
+PUSH 5890
+MUL_FIXED
+SUB
+STORE 10
+LOAD 4
+PUSH 5890
+MUL_FIXED
+LOAD 5
+PUSH 65270
+MUL_FIXED
+ADD
+STORE 5
+LOAD 10
+STORE 4
+
+LABEL hi_save_pose
+PUSH [global_player]
+LOAD 0
+POKE
+PUSH [global_player]
+PUSH 4
+ADD
+LOAD 1
+POKE
+PUSH [global_player]
+PUSH 8
+ADD
+LOAD 2
+POKE
+PUSH [global_player]
+PUSH 12
+ADD
+LOAD 3
+POKE
+PUSH [global_player]
+PUSH 16
+ADD
+LOAD 4
+POKE
+PUSH [global_player]
+PUSH 20
+ADD
+LOAD 5
+POKE
+
+; Update walk bob if moving
+PUSH [global_state]
+PUSH 24
+ADD
+PEEK
+PUSH 1
+JNE hi_chk_fire
+PUSH [global_state]
+PUSH 12
+ADD
+DUP
+PEEK
+PUSH 1
+ADD
+POKE
+
+LABEL hi_chk_fire
+PUSH 32               ; SPACE
+KEY
+PUSH 1
+JNE hi_done
+PUSH [global_state]
+PUSH 4
+ADD
+PEEK
+PUSH 0
+JG hi_done
+CALL fire_weapon
+LABEL hi_done
+RET
+
+; =========================================================================
+; SUBROUTINE: fire_weapon (hitscan straight down screen center)
+; =========================================================================
+FUNC fire_weapon
+; Cooldown = 8 frames, muzzle flash = 4 frames
+PUSH [global_state]
+PUSH 4
+ADD
+PUSH 8
+POKE
+PUSH [global_state]
+PUSH 8
+ADD
+PUSH 4
+POKE
+
+; Load player pose
+PUSH [global_player]
+PEEK
+STORE 0               ; posX
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+STORE 1               ; posY
+PUSH [global_player]
+PUSH 8
+ADD
+PEEK
+STORE 2               ; dirX
+PUSH [global_player]
+PUSH 12
+ADD
+PEEK
+STORE 3               ; dirY
+PUSH [global_player]
+PUSH 16
+ADD
+PEEK
+STORE 4               ; planeX
+PUSH [global_player]
+PUSH 20
+ADD
+PEEK
+STORE 5               ; planeY
+
+; det = planeX * dirY - dirX * planeY
+LOAD 4
+LOAD 3
+MUL_FIXED
+LOAD 2
+LOAD 5
+MUL_FIXED
+SUB
+STORE 6
+LOAD 6
+PUSH -256
+JL fw_det_ok
+LOAD 6
+PUSH 256
+JG fw_det_ok
+RET
+LABEL fw_det_ok
+PUSH 65536
+LOAD 6
+DIV_FIXED
+STORE 7               ; invDet
+
+; Center wall distance for occlusion check
+PUSH [global_zbuf]
+PUSH 160              ; col 40 * 4
+ADD
+PEEK
+STORE 8               ; center wall dist
+
+; Find closest hit enemy
+PUSH -1
+STORE 9               ; best_idx
+PUSH 16777216
+STORE 10              ; best_depth
+
+PUSH [global_ent_ptr]
+PEEK
+STORE 11
+PUSH 0
+STORE 12              ; i = 0
+LABEL fw_loop
+LOAD 12
+PUSH 4
+JGE fw_apply
+LOAD 11
+LOAD 12
+PUSH 24
+MUL
+ADD
+STORE 13              ; ent ptr
+LOAD 13
+PUSH 12
+ADD
+PEEK
+PUSH 1
+JNE fw_next
+
+; spriteX = ent.x - posX, spriteY = ent.y - posY
+LOAD 13
+PEEK
+LOAD 0
+SUB
+STORE 14
+LOAD 13
+PUSH 4
+ADD
+PEEK
+LOAD 1
+SUB
+STORE 15
+
+; transformX = invDet * (dirY * sx - dirX * sy)
+LOAD 7
+LOAD 3
+LOAD 14
+MUL_FIXED
+LOAD 2
+LOAD 15
+MUL_FIXED
+SUB
+MUL_FIXED
+STORE 16
+
+; transformY = invDet * (-planeY * sx + planeX * sy)
+LOAD 7
+PUSH 0
+LOAD 5
+SUB
+LOAD 14
+MUL_FIXED
+LOAD 4
+LOAD 15
+MUL_FIXED
+ADD
+MUL_FIXED
+STORE 17
+
+; Must be in front of camera and closer than wall
+LOAD 17
+PUSH 19660            ; 0.3
+JL fw_next
+LOAD 17
+LOAD 8
+JGE fw_next
+LOAD 17
+LOAD 10
+JGE fw_next
+
+; Lateral hit test: |transformX| < 0.48 (31457)
+LOAD 16
+STORE 18
+LOAD 18
+PUSH 0
+JGE fw_abs_ok
+PUSH 0
+LOAD 18
+SUB
+STORE 18
+LABEL fw_abs_ok
+LOAD 18
+PUSH 31457
+JG fw_next
+
+; Hit candidate!
+LOAD 12
+STORE 9
+LOAD 17
+STORE 10
+
+LABEL fw_next
+LOAD 12
+PUSH 1
+ADD
+STORE 12
+JMP fw_loop
+
+LABEL fw_apply
+LOAD 9
+PUSH 0
+JL fw_done
+; Apply 1 damage + hurt flash
+LOAD 11
+LOAD 9
+PUSH 24
+MUL
+ADD
+STORE 13
+LOAD 13
+PUSH 16
+ADD
+PUSH 5
+POKE
+LOAD 13
+PUSH 8
+ADD
+PEEK
+PUSH 1
+SUB
+STORE 14
+LOAD 13
+PUSH 8
+ADD
+LOAD 14
+POKE
+LOAD 14
+PUSH 0
+JG fw_done
+; Enemy killed!
+LOAD 13
+PUSH 12
+ADD
+PUSH 0
+POKE
+PUSH [global_player]
+PUSH 28
+ADD
+DUP
+PEEK
+PUSH 100
+ADD
+POKE
+LABEL fw_done
+RET
+
+; =========================================================================
+; SUBROUTINE: update_enemies (chase AI + attack)
+; =========================================================================
+FUNC update_enemies
+PUSH [global_player]
+PEEK
+STORE 0               ; px
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+STORE 1               ; py
+PUSH [global_ent_ptr]
+PEEK
+STORE 2               ; ent base
+
+; speed = 700 + wave * 150
+PUSH 700
+PUSH [global_state]
+PEEK
+PUSH 150
+MUL
+ADD
+STORE 3
+
+PUSH 0
+STORE 4               ; i = 0
+LABEL ue_loop
+LOAD 4
+PUSH 4
+JGE ue_done
+LOAD 2
+LOAD 4
+PUSH 24
+MUL
+ADD
+STORE 5               ; ent ptr
+LOAD 5
+PUSH 12
+ADD
+PEEK
+PUSH 1
+JNE ue_next
+
+; Decrement hurt_timer & attack_cd
+LOAD 5
+PUSH 16
+ADD
+PEEK
+PUSH 0
+JLE ue_cd
+LOAD 5
+PUSH 16
+ADD
+DUP
+PEEK
+PUSH 1
+SUB
+POKE
+LABEL ue_cd
+LOAD 5
+PUSH 20
+ADD
+PEEK
+PUSH 0
+JLE ue_move
+LOAD 5
+PUSH 20
+ADD
+DUP
+PEEK
+PUSH 1
+SUB
+POKE
+
+LABEL ue_move
+LOAD 5
+PEEK
+STORE 6               ; ex
+LOAD 5
+PUSH 4
+ADD
+PEEK
+STORE 7               ; ey
+
+; dx = px - ex, dy = py - ey
+LOAD 0
+LOAD 6
+SUB
+STORE 8
+LOAD 1
+LOAD 7
+SUB
+STORE 9
+
+; abs(dx), abs(dy)
+LOAD 8
+STORE 10
+LOAD 10
+PUSH 0
+JGE ue_adx_ok
+PUSH 0
+LOAD 10
+SUB
+STORE 10
+LABEL ue_adx_ok
+LOAD 9
+STORE 11
+LOAD 11
+PUSH 0
+JGE ue_ady_ok
+PUSH 0
+LOAD 11
+SUB
+STORE 11
+LABEL ue_ady_ok
+
+; If close enough (|dx| + |dy| < 0.85 = 55705), attack instead of crowding
+LOAD 10
+LOAD 11
+ADD
+PUSH 55705
+JG ue_chase
+LOAD 5
+PUSH 20
+ADD
+PEEK
+PUSH 0
+JG ue_next
+; Attack player!
+PUSH [global_player]
+PUSH 24
+ADD
+PEEK
+PUSH 10
+SUB
+STORE 12
+LOAD 12
+PUSH 0
+JG ue_hp_ok
+PUSH 0
+STORE 12
+PUSH [global_state]
+PUSH 20
+ADD
+PUSH 1
+POKE                  ; game_over = 1
+LABEL ue_hp_ok
+PUSH [global_player]
+PUSH 24
+ADD
+LOAD 12
+POKE
+PUSH [global_state]
+PUSH 16
+ADD
+PUSH 8
+POKE                  ; damage_flash
+LOAD 5
+PUSH 20
+ADD
+PUSH 32
+POKE                  ; attack_cd
+JMP ue_next
+
+LABEL ue_chase
+; Move X toward player (wall checked)
+LOAD 6
+STORE 12
+LOAD 8
+PUSH 2000
+JL ue_mx_neg
+LOAD 6
+LOAD 3
+ADD
+STORE 12
+JMP ue_chk_mx
+LABEL ue_mx_neg
+LOAD 8
+PUSH -2000
+JG ue_chk_mx
+LOAD 6
+LOAD 3
+SUB
+STORE 12
+LABEL ue_chk_mx
+LOAD 12
+PUSH 16
+SHR
+STORE 14
+LOAD 7
+PUSH 16
+SHR
+STORE 15
+PUSH [global_map]
+LOAD 15
+PUSH 10
+MUL
+LOAD 14
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE ue_try_y
+LOAD 12
+STORE 6
+
+LABEL ue_try_y
+LOAD 7
+STORE 13
+LOAD 9
+PUSH 2000
+JL ue_my_neg
+LOAD 7
+LOAD 3
+ADD
+STORE 13
+JMP ue_chk_my
+LABEL ue_my_neg
+LOAD 9
+PUSH -2000
+JG ue_chk_my
+LOAD 7
+LOAD 3
+SUB
+STORE 13
+LABEL ue_chk_my
+LOAD 6
+PUSH 16
+SHR
+STORE 14
+LOAD 13
+PUSH 16
+SHR
+STORE 15
+PUSH [global_map]
+LOAD 15
+PUSH 10
+MUL
+LOAD 14
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE ue_save
+LOAD 13
+STORE 7
+
+LABEL ue_save
+LOAD 5
+LOAD 6
+POKE
+LOAD 5
+PUSH 4
+ADD
+LOAD 7
+POKE
+
+LABEL ue_next
+LOAD 4
+PUSH 1
+ADD
+STORE 4
+JMP ue_loop
+LABEL ue_done
+RET
+
+; =========================================================================
+; SUBROUTINE: check_wave_clear
+; =========================================================================
+FUNC check_wave_clear
+PUSH [global_ent_ptr]
+PEEK
+STORE 0
+PUSH 0
+STORE 1
+PUSH 0
+STORE 2               ; alive count
+LABEL cw_loop
+LOAD 1
+PUSH 4
+JGE cw_check
+LOAD 0
+LOAD 1
+PUSH 24
+MUL
+ADD
+PUSH 12
+ADD
+PEEK
+LOAD 2
+ADD
+STORE 2
+LOAD 1
+PUSH 1
+ADD
+STORE 1
+JMP cw_loop
+LABEL cw_check
+LOAD 2
+PUSH 0
+JG cw_done
+; Next wave! Heal +20 (cap 100), bonus +250 score
+PUSH [global_state]
+DUP
+PEEK
+PUSH 1
+ADD
+POKE
+PUSH [global_player]
+PUSH 24
+ADD
+PEEK
+PUSH 20
+ADD
+STORE 3
+LOAD 3
+PUSH 100
+JLE cw_hp_ok
+PUSH 100
+STORE 3
+LABEL cw_hp_ok
+PUSH [global_player]
+PUSH 24
+ADD
+LOAD 3
+POKE
+PUSH [global_player]
+PUSH 28
+ADD
+DUP
+PEEK
+PUSH 250
+ADD
+POKE
+PUSH [global_state]
+PEEK
+PUSH "WAVE %d INCOMING! (+20 HP, +250 bonus)\n"
+PRINT_STR
+CALL spawn_wave
+LABEL cw_done
+RET
+
+; =========================================================================
+; SUBROUTINE: render_floor_ceil (moody horizon gradient)
+; =========================================================================
+FUNC render_floor_ceil
+; Ceiling bands (y = 0..99)
+PUSH 0
+PUSH 0
+PUSH 320
+PUSH 48
+PUSH 16
+FILLRECT
+PUSH 48
+PUSH 0
+PUSH 320
+PUSH 28
+PUSH 24
+FILLRECT
+PUSH 76
+PUSH 0
+PUSH 320
+PUSH 24
+PUSH 34
+FILLRECT
+; Floor bands (y = 100..199)
+PUSH 100
+PUSH 0
+PUSH 320
+PUSH 24
+PUSH 38
+FILLRECT
+PUSH 124
+PUSH 0
+PUSH 320
+PUSH 28
+PUSH 50
+FILLRECT
+PUSH 152
+PUSH 0
+PUSH 320
+PUSH 48
+PUSH 68
+FILLRECT
+RET
+
+; =========================================================================
+; SUBROUTINE: render_walls (80 columns, textured + side shading + fog)
+; =========================================================================
+FUNC render_walls
+PUSH [global_player]
+PEEK
+STORE 0               ; posX
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+STORE 1               ; posY
+PUSH [global_player]
+PUSH 8
+ADD
+PEEK
+STORE 2               ; dirX
+PUSH [global_player]
+PUSH 12
+ADD
+PEEK
+STORE 3               ; dirY
+PUSH [global_player]
+PUSH 16
+ADD
+PEEK
+STORE 4               ; planeX
+PUSH [global_player]
+PUSH 20
+ADD
+PEEK
+STORE 5               ; planeY
+PUSH [global_tex_ptr]
+PEEK
+STORE 30              ; tex ptr
+
+PUSH 0
+STORE 6               ; col = 0
+LABEL rw_col
+LOAD 6
+PUSH 80
+JGE rw_done
+
+; cameraX = col * 1638 - 65536
+LOAD 6
+PUSH 1638
+MUL
+PUSH 65536
+SUB
+STORE 7
+
+LOAD 2
+LOAD 4
+LOAD 7
+MUL_FIXED
+ADD
+STORE 8               ; rayDirX
+LOAD 3
+LOAD 5
+LOAD 7
+MUL_FIXED
+ADD
+STORE 9               ; rayDirY
+
+LOAD 0
+PUSH 16
+SHR
+STORE 10              ; mapX
+LOAD 1
+PUSH 16
+SHR
+STORE 11              ; mapY
+
+; deltaDistX
+LOAD 8
+PUSH -256
+JL rw_ddx_ok
+LOAD 8
+PUSH 256
+JG rw_ddx_ok
+PUSH 16777216
+STORE 12
+JMP rw_ddy
+LABEL rw_ddx_ok
+PUSH 65536
+LOAD 8
+DIV_FIXED
+STORE 12
+LOAD 12
+PUSH 0
+JGE rw_ddy
+PUSH 0
+LOAD 12
+SUB
+STORE 12
+
+LABEL rw_ddy
+LOAD 9
+PUSH -256
+JL rw_ddy_ok
+LOAD 9
+PUSH 256
+JG rw_ddy_ok
+PUSH 16777216
+STORE 13
+JMP rw_sx
+LABEL rw_ddy_ok
+PUSH 65536
+LOAD 9
+DIV_FIXED
+STORE 13
+LOAD 13
+PUSH 0
+JGE rw_sx
+PUSH 0
+LOAD 13
+SUB
+STORE 13
+
+LABEL rw_sx
+LOAD 8
+PUSH 0
+JGE rw_sx_pos
+PUSH -1
+STORE 14
+LOAD 0
+LOAD 10
+PUSH 16
+SHL
+SUB
+LOAD 12
+MUL_FIXED
+STORE 16
+JMP rw_sy
+LABEL rw_sx_pos
+PUSH 1
+STORE 14
+LOAD 10
+PUSH 1
+ADD
+PUSH 16
+SHL
+LOAD 0
+SUB
+LOAD 12
+MUL_FIXED
+STORE 16
+
+LABEL rw_sy
+LOAD 9
+PUSH 0
+JGE rw_sy_pos
+PUSH -1
+STORE 15
+LOAD 1
+LOAD 11
+PUSH 16
+SHL
+SUB
+LOAD 13
+MUL_FIXED
+STORE 17
+JMP rw_dda
+LABEL rw_sy_pos
+PUSH 1
+STORE 15
+LOAD 11
+PUSH 1
+ADD
+PUSH 16
+SHL
+LOAD 1
+SUB
+LOAD 13
+MUL_FIXED
+STORE 17
+
+LABEL rw_dda
+PUSH 0
+STORE 18              ; side
+PUSH 0
+STORE 19              ; steps
+LABEL rw_dda_loop
+LOAD 19
+PUSH 26
+JGE rw_dda_done
+LOAD 16
+LOAD 17
+JGE rw_dda_y
+LOAD 16
+LOAD 12
+ADD
+STORE 16
+LOAD 10
+LOAD 14
+ADD
+STORE 10
+PUSH 0
+STORE 18
+JMP rw_dda_chk
+LABEL rw_dda_y
+LOAD 17
+LOAD 13
+ADD
+STORE 17
+LOAD 11
+LOAD 15
+ADD
+STORE 11
+PUSH 1
+STORE 18
+LABEL rw_dda_chk
+LOAD 10
+PUSH 0
+JL rw_dda_done
+LOAD 10
+PUSH 9
+JG rw_dda_done
+LOAD 11
+PUSH 0
+JL rw_dda_done
+LOAD 11
+PUSH 9
+JG rw_dda_done
+PUSH [global_map]
+LOAD 11
+PUSH 10
+MUL
+LOAD 10
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JNE rw_dda_done
+LOAD 19
+PUSH 1
+ADD
+STORE 19
+JMP rw_dda_loop
+
+LABEL rw_dda_done
+LOAD 18
+PUSH 0
+JNE rw_perp_y
+LOAD 16
+LOAD 12
+SUB
+STORE 20
+JMP rw_clamp
+LABEL rw_perp_y
+LOAD 17
+LOAD 13
+SUB
+STORE 20
+LABEL rw_clamp
+LOAD 20
+PUSH 4096
+JGE rw_dist_ok
+PUSH 4096
+STORE 20
+LABEL rw_dist_ok
+
+; Store perpWallDist in zbuf[col]
+PUSH [global_zbuf]
+LOAD 6
+PUSH 2
+SHL
+ADD
+LOAD 20
+POKE
+
+; lineHeight = (200 * 65536 / perpWallDist) >> 16
+PUSH 13107200
+LOAD 20
+DIV_FIXED
+PUSH 16
+SHR
+STORE 21
+LOAD 21
+PUSH 1
+JGE rw_lh_ok
+PUSH 1
+STORE 21
+LABEL rw_lh_ok
+
+; texX (0..63)
+LOAD 18
+PUSH 0
+JNE rw_wx_y
+LOAD 1
+LOAD 20
+LOAD 9
+MUL_FIXED
+ADD
+STORE 22
+JMP rw_texx
+LABEL rw_wx_y
+LOAD 0
+LOAD 20
+LOAD 8
+MUL_FIXED
+ADD
+STORE 22
+LABEL rw_texx
+LOAD 22
+PUSH 65535
+AND
+PUSH 10
+SHR
+STORE 22
+
+; drawStart = max(0, 100 - lineHeight/2), drawEnd = min(200, 100 + lineHeight/2)
+LOAD 21
+PUSH 1
+SHR
+STORE 28              ; halfH
+PUSH 100
+LOAD 28
+SUB
+STORE 23
+LOAD 23
+PUSH 0
+JGE rw_ds_ok
+PUSH 0
+STORE 23
+LABEL rw_ds_ok
+PUSH 100
+LOAD 28
+ADD
+STORE 24
+LOAD 24
+PUSH 200
+JLE rw_de_ok
+PUSH 200
+STORE 24
+LABEL rw_de_ok
+
+; Distance fog amount = perpWallDist >> 12 (clamped 0..140)
+LOAD 20
+PUSH 12
+SHR
+STORE 29
+LOAD 29
+PUSH 140
+JLE rw_fog_ok
+PUSH 140
+STORE 29
+LABEL rw_fog_ok
+
+LOAD 6
+PUSH 2
+SHL
+STORE 25              ; screenX = col * 4
+
+; Fixed-point texture stepper (eliminates DIV inside vertical slice loop!)
+; texStep = (64 << 16) / lineHeight
+PUSH 4194304
+LOAD 21
+DIV
+STORE 19              ; texStep (Q16.16 texels per pixel)
+; texStep6 = texStep * 6
+LOAD 19
+PUSH 6
+MUL
+STORE 14              ; reuse R14 (done with stepX)
+; Initial texPos = (drawStart - (100 - halfH)) * texStep
+LOAD 23
+PUSH 100
+LOAD 28
+SUB
+SUB
+LOAD 19
+MUL
+STORE 15              ; reuse R15 (done with stepY)
+
+; Precompute side + fog total subtraction (constant for entire column!)
+LOAD 29
+STORE 16              ; total_dark = fog
+LOAD 18
+PUSH 0
+JE rw_dark_ok
+LOAD 16
+PUSH 42
+ADD
+STORE 16
+LABEL rw_dark_ok
+
+; Precompute base texture column ptr = tex_ptr + texX
+LOAD 30
+LOAD 22
+ADD
+STORE 17              ; reuse R17
+
+LOAD 23
+STORE 26              ; sy
+LABEL rw_slice
+LOAD 26
+LOAD 24
+JGE rw_next_col
+
+; texY = (texPos >> 16) & 63
+LOAD 15
+PUSH 16
+SHR
+PUSH 63
+AND
+PUSH 6
+SHL
+LOAD 17
+ADD
+PEEK8
+LOAD 16
+SUB
+STORE 27
+LOAD 27
+PUSH 18
+JGE rw_col_ok
+PUSH 18
+STORE 27
+LABEL rw_col_ok
+
+; Clamp height so we never draw past y=200 (HUD boundary)
+PUSH 200
+LOAD 26
+SUB
+STORE 31
+LOAD 31
+PUSH 6
+JLE rw_h_ok
+PUSH 6
+STORE 31
+LABEL rw_h_ok
+
+LOAD 26
+LOAD 25
+PUSH 4
+LOAD 31
+LOAD 27
+FILLRECT
+
+LOAD 15
+LOAD 14
+ADD
+STORE 15
+LOAD 26
+PUSH 6
+ADD
+STORE 26
+JMP rw_slice
+
+LABEL rw_next_col
+LOAD 6
+PUSH 1
+ADD
+STORE 6
+JMP rw_col
+LABEL rw_done
+RET
+
+; =========================================================================
+; SUBROUTINE: render_enemies (depth-sorted, Z-buffered billboards)
+; =========================================================================
+FUNC render_enemies
+PUSH [global_player]
+PEEK
+STORE 0               ; posX
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+STORE 1               ; posY
+PUSH [global_player]
+PUSH 8
+ADD
+PEEK
+STORE 2               ; dirX
+PUSH [global_player]
+PUSH 12
+ADD
+PEEK
+STORE 3               ; dirY
+PUSH [global_player]
+PUSH 16
+ADD
+PEEK
+STORE 4               ; planeX
+PUSH [global_player]
+PUSH 20
+ADD
+PEEK
+STORE 5               ; planeY
+PUSH [global_ent_ptr]
+PEEK
+STORE 30              ; ent base
+
+; det & invDet
+LOAD 4
+LOAD 3
+MUL_FIXED
+LOAD 2
+LOAD 5
+MUL_FIXED
+SUB
+STORE 6
+LOAD 6
+PUSH -256
+JL re_det_ok
+LOAD 6
+PUSH 256
+JG re_det_ok
+RET
+LABEL re_det_ok
+PUSH 65536
+LOAD 6
+DIV_FIXED
+STORE 7               ; invDet
+
+; Build order[0..3] & rough Manhattan dist[0..3]
+PUSH 0
+STORE 8
+LABEL re_init_ord
+LOAD 8
+PUSH 4
+JGE re_sort
+PUSH [global_order]
+LOAD 8
+PUSH 2
+SHL
+ADD
+LOAD 8
+POKE
+LOAD 30
+LOAD 8
+PUSH 24
+MUL
+ADD
+STORE 9
+LOAD 9
+PEEK
+LOAD 0
+SUB
+STORE 10
+LOAD 10
+PUSH 0
+JGE re_dx_p
+PUSH 0
+LOAD 10
+SUB
+STORE 10
+LABEL re_dx_p
+LOAD 9
+PUSH 4
+ADD
+PEEK
+LOAD 1
+SUB
+STORE 11
+LOAD 11
+PUSH 0
+JGE re_dy_p
+PUSH 0
+LOAD 11
+SUB
+STORE 11
+LABEL re_dy_p
+PUSH [global_dist]
+LOAD 8
+PUSH 2
+SHL
+ADD
+LOAD 10
+LOAD 11
+ADD
+POKE
+LOAD 8
+PUSH 1
+ADD
+STORE 8
+JMP re_init_ord
+
+; Sort 4 elements descending (farthest first) - simple bubble sort
+LABEL re_sort
+PUSH 0
+STORE 8
+LABEL re_so1
+LOAD 8
+PUSH 3
+JGE re_draw_all
+PUSH 0
+STORE 9
+LABEL re_so2
+LOAD 9
+PUSH 3
+LOAD 8
+SUB
+JGE re_so1_next
+PUSH [global_dist]
+LOAD 9
+PUSH 2
+SHL
+ADD
+PEEK
+STORE 10
+PUSH [global_dist]
+LOAD 9
+PUSH 1
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+STORE 11
+LOAD 10
+LOAD 11
+JGE re_no_swap
+; swap dist
+PUSH [global_dist]
+LOAD 9
+PUSH 2
+SHL
+ADD
+LOAD 11
+POKE
+PUSH [global_dist]
+LOAD 9
+PUSH 1
+ADD
+PUSH 2
+SHL
+ADD
+LOAD 10
+POKE
+; swap order
+PUSH [global_order]
+LOAD 9
+PUSH 2
+SHL
+ADD
+PEEK
+STORE 12
+PUSH [global_order]
+LOAD 9
+PUSH 1
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+STORE 13
+PUSH [global_order]
+LOAD 9
+PUSH 2
+SHL
+ADD
+LOAD 13
+POKE
+PUSH [global_order]
+LOAD 9
+PUSH 1
+ADD
+PUSH 2
+SHL
+ADD
+LOAD 12
+POKE
+LABEL re_no_swap
+LOAD 9
+PUSH 1
+ADD
+STORE 9
+JMP re_so2
+LABEL re_so1_next
+LOAD 8
+PUSH 1
+ADD
+STORE 8
+JMP re_so1
+
+; Render sorted enemies
+LABEL re_draw_all
+PUSH 0
+STORE 8               ; k = 0
+LABEL re_ent_loop
+LOAD 8
+PUSH 4
+JGE re_done
+PUSH [global_order]
+LOAD 8
+PUSH 2
+SHL
+ADD
+PEEK
+STORE 9               ; idx
+LOAD 30
+LOAD 9
+PUSH 24
+MUL
+ADD
+STORE 10              ; ent ptr
+LOAD 10
+PUSH 12
+ADD
+PEEK
+PUSH 1
+JNE re_next_ent
+
+; spriteX = ent.x - posX, spriteY = ent.y - posY
+LOAD 10
+PEEK
+LOAD 0
+SUB
+STORE 11
+LOAD 10
+PUSH 4
+ADD
+PEEK
+LOAD 1
+SUB
+STORE 12
+
+; transformX, transformY
+LOAD 7
+LOAD 3
+LOAD 11
+MUL_FIXED
+LOAD 2
+LOAD 12
+MUL_FIXED
+SUB
+MUL_FIXED
+STORE 13              ; tX
+LOAD 7
+PUSH 0
+LOAD 5
+SUB
+LOAD 11
+MUL_FIXED
+LOAD 4
+LOAD 12
+MUL_FIXED
+ADD
+MUL_FIXED
+STORE 14              ; tY
+
+LOAD 14
+PUSH 16384            ; 0.25 near clip
+JL re_next_ent
+
+; spriteScreenX = 160 + (tX / tY) * 160
+LOAD 13
+LOAD 14
+DIV_FIXED
+PUSH 10485760         ; 160 * 65536
+MUL_FIXED
+PUSH 16
+SHR
+PUSH 160
+ADD
+STORE 15              ; screenX
+
+; spriteSize = clamp(140 << 16 / tY, 8, 170)
+PUSH 9175040
+LOAD 14
+DIV_FIXED
+PUSH 16
+SHR
+STORE 16              ; size
+LOAD 16
+PUSH 8
+JGE re_sz_min
+PUSH 8
+STORE 16
+LABEL re_sz_min
+LOAD 16
+PUSH 170
+JLE re_sz_max
+PUSH 170
+STORE 16
+LABEL re_sz_max
+
+; vertical bob from frame count
+PUSH [global_state]
+PUSH 28
+ADD
+PEEK
+LOAD 9
+PUSH 3
+SHL
+ADD
+PUSH 8
+AND
+STORE 17
+LOAD 17
+PUSH 0
+JE re_bob_ok
+PUSH 3
+STORE 17
+LABEL re_bob_ok
+
+; topY = 100 - size/2 + bob + 8 (grounded feel)
+PUSH 108
+LOAD 16
+PUSH 1
+SHR
+SUB
+LOAD 17
+ADD
+STORE 18              ; topY
+
+; hurt flash color override
+LOAD 10
+PUSH 16
+ADD
+PEEK
+STORE 29              ; hurt_timer
+
+; horizontal span in 4px columns: [colStart..colEnd]
+LOAD 15
+LOAD 16
+PUSH 1
+SHR
+SUB
+STORE 19              ; leftX
+LOAD 19
+PUSH 2
+SHR
+STORE 20              ; colStart
+LOAD 15
+LOAD 16
+PUSH 1
+SHR
+ADD
+PUSH 2
+SHR
+STORE 21              ; colEnd
+LOAD 20
+PUSH 0
+JGE re_cs_ok
+PUSH 0
+STORE 20
+LABEL re_cs_ok
+LOAD 21
+PUSH 79
+JLE re_ce_ok
+PUSH 79
+STORE 21
+LABEL re_ce_ok
+
+; Draw column-by-column with Z-buffer occlusion check
+LOAD 20
+STORE 22              ; col
+LABEL re_col_loop
+LOAD 22
+LOAD 21
+JG re_next_ent
+
+; Occlusion: skip if wall is closer than enemy
+PUSH [global_zbuf]
+LOAD 22
+PUSH 2
+SHL
+ADD
+PEEK
+LOAD 14
+JLE re_next_col
+
+; Normalized column u = ((col*4 + 2 - leftX) * 16) / size
+LOAD 22
+PUSH 2
+SHL
+PUSH 2
+ADD
+LOAD 19
+SUB
+PUSH 4
+SHL
+LOAD 16
+DIV
+STORE 23              ; u (0..15)
+LOAD 23
+PUSH 0
+JL re_next_col
+LOAD 23
+PUSH 15
+JG re_next_col
+
+LOAD 22
+PUSH 2
+SHL
+STORE 24              ; sx = col * 4
+
+; Body color (dark armored imp, bright white if hurt)
+PUSH 108
+STORE 25
+LOAD 29
+PUSH 0
+JLE re_not_hurt
+PUSH 255
+STORE 25
+LABEL re_not_hurt
+
+; Side shadow on edges of sprite
+LOAD 23
+PUSH 2
+JLE re_dark_body
+LOAD 23
+PUSH 13
+JGE re_dark_body
+JMP re_draw_body
+LABEL re_dark_body
+LOAD 25
+PUSH 40
+SUB
+STORE 25
+
+LABEL re_draw_body
+; Main body vertical bounds (clipped to y < 200)
+LOAD 18
+STORE 26              ; y0
+LOAD 16
+STORE 27              ; h
+LOAD 26
+PUSH 0
+JGE re_y0_ok
+LOAD 27
+LOAD 26
+ADD
+STORE 27
+PUSH 0
+STORE 26
+LABEL re_y0_ok
+LOAD 26
+LOAD 27
+ADD
+PUSH 200
+JLE re_yh_ok
+PUSH 200
+LOAD 26
+SUB
+STORE 27
+LABEL re_yh_ok
+LOAD 27
+PUSH 0
+JLE re_next_col
+
+; Arms are shorter (columns 0..1 and 14..15)
+LOAD 23
+PUSH 2
+JL re_arm
+LOAD 23
+PUSH 13
+JG re_arm
+JMP re_torso
+LABEL re_arm
+LOAD 26
+LOAD 27
+PUSH 2
+SHR
+ADD
+LOAD 24
+PUSH 4
+LOAD 27
+PUSH 1
+SHR
+LOAD 25
+FILLRECT
+JMP re_next_col
+
+LABEL re_torso
+LOAD 26
+LOAD 24
+PUSH 4
+LOAD 27
+LOAD 25
+FILLRECT
+
+; Horns at u == 3..4 or 11..12
+LOAD 23
+PUSH 3
+JE re_horn
+LOAD 23
+PUSH 12
+JE re_horn
+JMP re_eyes
+LABEL re_horn
+LOAD 26
+PUSH 5
+SUB
+STORE 28
+LOAD 28
+PUSH 0
+JL re_eyes
+LOAD 28
+LOAD 24
+PUSH 4
+PUSH 6
+PUSH 220
+FILLRECT
+
+LABEL re_eyes
+; Glowing eyes at u == 5..6 and 9..10
+LOAD 23
+PUSH 5
+JE re_eye_draw
+LOAD 23
+PUSH 10
+JE re_eye_draw
+JMP re_core
+LABEL re_eye_draw
+LOAD 26
+LOAD 27
+PUSH 2
+SHR
+ADD
+STORE 28
+LOAD 28
+PUSH 200
+JGE re_core
+LOAD 28
+LOAD 24
+PUSH 4
+PUSH 4
+PUSH 255
+FILLRECT
+
+LABEL re_core
+; Glowing chest core at u == 7..8
+LOAD 23
+PUSH 7
+JE re_core_draw
+LOAD 23
+PUSH 8
+JE re_core_draw
+JMP re_next_col
+LABEL re_core_draw
+LOAD 26
+LOAD 27
+PUSH 1
+SHR
+ADD
+STORE 28
+LOAD 28
+PUSH 200
+JGE re_next_col
+LOAD 28
+LOAD 24
+PUSH 4
+PUSH 5
+PUSH 235
+FILLRECT
+
+LABEL re_next_col
+LOAD 22
+PUSH 1
+ADD
+STORE 22
+JMP re_col_loop
+
+LABEL re_next_ent
+LOAD 8
+PUSH 1
+ADD
+STORE 8
+JMP re_ent_loop
+LABEL re_done
+RET
+
+; =========================================================================
+; SUBROUTINE: render_weapon (view-model gun, recoil, muzzle flash, crosshair)
+; =========================================================================
+FUNC render_weapon
+; Crosshair at (160, 100)
+PUSH 99
+PUSH 153
+PUSH 5
+PUSH 2
+PUSH 255
+FILLRECT
+PUSH 99
+PUSH 162
+PUSH 5
+PUSH 2
+PUSH 255
+FILLRECT
+PUSH 93
+PUSH 159
+PUSH 2
+PUSH 5
+PUSH 255
+FILLRECT
+PUSH 102
+PUSH 159
+PUSH 2
+PUSH 5
+PUSH 255
+FILLRECT
+
+; Walk bob offset
+PUSH 0
+STORE 0               ; bob_x
+PUSH 0
+STORE 1               ; bob_y
+PUSH [global_state]
+PUSH 24
+ADD
+PEEK
+PUSH 1
+JNE rwep_recoil
+PUSH [global_state]
+PUSH 12
+ADD
+PEEK
+STORE 2
+LOAD 2
+PUSH 8
+AND
+PUSH 0
+JE rwep_bx
+PUSH 3
+STORE 1
+LABEL rwep_bx
+LOAD 2
+PUSH 16
+AND
+PUSH 0
+JE rwep_bx_neg
+PUSH 4
+STORE 0
+JMP rwep_recoil
+LABEL rwep_bx_neg
+PUSH -4
+STORE 0
+
+LABEL rwep_recoil
+PUSH [global_state]
+PUSH 8
+ADD
+PEEK
+STORE 3               ; flash_timer
+LOAD 3
+PUSH 2
+SHL
+STORE 4               ; recoil kick down
+
+PUSH 142
+LOAD 0
+ADD
+STORE 5               ; gunX
+PUSH 152
+LOAD 1
+ADD
+LOAD 4
+ADD
+STORE 6               ; gunY
+
+; Muzzle flash when firing
+LOAD 3
+PUSH 0
+JLE rwep_draw_gun
+LOAD 6
+PUSH 26
+SUB
+LOAD 5
+PUSH 2
+SUB
+PUSH 40
+PUSH 28
+PUSH 185
+FILLRECT
+LOAD 6
+PUSH 32
+SUB
+LOAD 5
+PUSH 8
+ADD
+PUSH 20
+PUSH 34
+PUSH 255
+FILLRECT
+LOAD 6
+PUSH 20
+SUB
+LOAD 5
+PUSH 8
+SUB
+PUSH 52
+PUSH 12
+PUSH 255
+FILLRECT
+
+LABEL rwep_draw_gun
+; Outer grip/body (dark outline for strong contrast against floor)
+LOAD 6
+PUSH 12
+ADD
+LOAD 5
+PUSH 36
+PUSH 42
+PUSH 22
+FILLRECT
+; Side armor plates
+LOAD 6
+PUSH 6
+ADD
+LOAD 5
+PUSH 6
+ADD
+PUSH 24
+PUSH 48
+PUSH 145
+FILLRECT
+; Top barrel highlight
+LOAD 6
+LOAD 5
+PUSH 10
+ADD
+PUSH 16
+PUSH 16
+PUSH 215
+FILLRECT
+; Barrel bore
+LOAD 6
+PUSH 2
+ADD
+LOAD 5
+PUSH 14
+ADD
+PUSH 8
+PUSH 6
+PUSH 12
+FILLRECT
+; Front sight
+LOAD 6
+PUSH 4
+SUB
+LOAD 5
+PUSH 16
+ADD
+PUSH 4
+PUSH 4
+PUSH 255
+FILLRECT
+RET
+
+; =========================================================================
+; SUBROUTINE: render_hud (classic DOOM bottom bar, HP, radar minimap, score)
+; =========================================================================
+FUNC render_hud
+; Dark panel y = 200..239
+PUSH 200
+PUSH 0
+PUSH 320
+PUSH 40
+PUSH 28
+FILLRECT
+; Top bright trim line
+PUSH 200
+PUSH 0
+PUSH 320
+PUSH 2
+PUSH 160
+FILLRECT
+
+; --- Left: Health Bar ---
+PUSH 212
+PUSH 14
+PUSH 104
+PUSH 18
+PUSH 55
+FILLRECT
+PUSH [global_player]
+PUSH 24
+ADD
+PEEK
+STORE 0               ; hp 0..100
+LOAD 0
+PUSH 0
+JLE hud_no_hp
+PUSH 214
+PUSH 16
+LOAD 0
+PUSH 14
+PUSH 230
+FILLRECT
+LABEL hud_no_hp
+; Health cross icon
+PUSH 215
+PUSH 124
+PUSH 10
+PUSH 4
+PUSH 255
+FILLRECT
+PUSH 212
+PUSH 127
+PUSH 4
+PUSH 10
+PUSH 255
+FILLRECT
+
+; --- Center: Live 10x10 Radar Minimap (3px/cell at x=145, y=205) ---
+PUSH 0
+STORE 1               ; my
+LABEL hm_y
+LOAD 1
+PUSH 10
+JGE hm_ents
+PUSH 0
+STORE 2               ; mx
+LABEL hm_x
+LOAD 2
+PUSH 10
+JGE hm_ny
+PUSH [global_map]
+LOAD 1
+PUSH 10
+MUL
+LOAD 2
+ADD
+PUSH 2
+SHL
+ADD
+PEEK
+PUSH 0
+JE hm_open
+PUSH 145
+STORE 3
+JMP hm_plot
+LABEL hm_open
+PUSH 16
+STORE 3
+LABEL hm_plot
+LOAD 1
+PUSH 3
+MUL
+PUSH 206
+ADD
+LOAD 2
+PUSH 3
+MUL
+PUSH 145
+ADD
+PUSH 3
+PUSH 3
+LOAD 3
+FILLRECT
+LOAD 2
+PUSH 1
+ADD
+STORE 2
+JMP hm_x
+LABEL hm_ny
+LOAD 1
+PUSH 1
+ADD
+STORE 1
+JMP hm_y
+
+; Alive enemy blips on radar
+LABEL hm_ents
+PUSH [global_ent_ptr]
+PEEK
+STORE 4
+PUSH 0
+STORE 5
+LABEL hm_el
+LOAD 5
+PUSH 4
+JGE hm_player
+LOAD 4
+LOAD 5
+PUSH 24
+MUL
+ADD
+STORE 6
+LOAD 6
+PUSH 12
+ADD
+PEEK
+PUSH 1
+JNE hm_en
+LOAD 6
+PUSH 4
+ADD
+PEEK
+PUSH 16
+SHR
+PUSH 3
+MUL
+PUSH 206
+ADD
+LOAD 6
+PEEK
+PUSH 16
+SHR
+PUSH 3
+MUL
+PUSH 145
+ADD
+PUSH 3
+PUSH 3
+PUSH 210
+FILLRECT
+LABEL hm_en
+LOAD 5
+PUSH 1
+ADD
+STORE 5
+JMP hm_el
+
+; Player blip on radar (bright white)
+LABEL hm_player
+PUSH [global_player]
+PUSH 4
+ADD
+PEEK
+PUSH 16
+SHR
+PUSH 3
+MUL
+PUSH 206
+ADD
+PUSH [global_player]
+PEEK
+PUSH 16
+SHR
+PUSH 3
+MUL
+PUSH 145
+ADD
+PUSH 3
+PUSH 3
+PUSH 255
+FILLRECT
+
+; --- Right: Remaining Enemies pips + Wave pips + Score bar ---
+; Alive enemy pips (4 slots at x=196..256, y=210)
+PUSH [global_ent_ptr]
+PEEK
+STORE 4
+PUSH 0
+STORE 5
+LABEL hr_el
+LOAD 5
+PUSH 4
+JGE hr_wave
+PUSH 80
+STORE 3
+LOAD 4
+LOAD 5
+PUSH 24
+MUL
+ADD
+PUSH 12
+ADD
+PEEK
+PUSH 1
+JNE hr_pip
+PUSH 245
+STORE 3
+LABEL hr_pip
+PUSH 208
+PUSH 196
+LOAD 5
+PUSH 14
+MUL
+ADD
+PUSH 10
+PUSH 10
+LOAD 3
+FILLRECT
+LOAD 5
+PUSH 1
+ADD
+STORE 5
+JMP hr_el
+
+; Wave pips (up to 8 shown at x=196, y=224)
+LABEL hr_wave
+PUSH [global_state]
+PEEK
+STORE 7
+LOAD 7
+PUSH 8
+JLE hr_w_ok
+PUSH 8
+STORE 7
+LABEL hr_w_ok
+PUSH 0
+STORE 5
+LABEL hr_wl
+LOAD 5
+LOAD 7
+JGE hr_score
+PUSH 224
+PUSH 196
+LOAD 5
+PUSH 8
+MUL
+ADD
+PUSH 5
+PUSH 10
+PUSH 185
+FILLRECT
+LOAD 5
+PUSH 1
+ADD
+STORE 5
+JMP hr_wl
+
+; Score gauge bar (scales with score / 10, max 50px)
+LABEL hr_score
+PUSH [global_player]
+PUSH 28
+ADD
+PEEK
+PUSH 10
+DIV
+STORE 8
+LOAD 8
+PUSH 48
+JLE hr_s_ok
+PUSH 48
+STORE 8
+LABEL hr_s_ok
+PUSH 212
+PUSH 260
+PUSH 50
+PUSH 18
+PUSH 48
+FILLRECT
+LOAD 8
+PUSH 0
+JLE hr_done
+PUSH 214
+PUSH 261
+LOAD 8
+PUSH 14
+PUSH 220
+FILLRECT
+LABEL hr_done
+RET

@@ -15,12 +15,20 @@ int main(int argc, char** argv)
 		return 1;
 	}
 	char oppath[256];
+	if (strlen(argv[1]) + 5 > sizeof(oppath))
+	{
+		printf("Error: Input path too long.\n");
+		return 1;
+	}
 	strcpy(oppath, argv[1]);
 	char* dot = strrchr(oppath, '.');
-	if(dot) strcpy(dot, ".bin");
+	char* slash = strrchr(oppath, '/');
+	char* bslash = strrchr(oppath, '\\');
+	if (bslash && (!slash || bslash > slash)) slash = bslash;
+	if(dot && (!slash || dot > slash)) strcpy(dot, ".bin");
 	else strcat(oppath, ".bin");
 
-	assm_start(argv[1]);
+	if(assm_start(argv[1]) != 0) return 1;
 	vm_start(oppath);
 	return 0;
 }
